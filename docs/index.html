@@ -535,28 +535,85 @@ function chiediPassword(errore){
 
 /* ---------- sincronizzazione stelle/stati/note via GitHub ---------- */
 let REPO = (() => { const o = location.hostname.split('.')[0], r = location.pathname.split('/').filter(Boolean)[0]; return o && r ? `${o}/${r}` : ''; })();
-let TOKEN = store.get('gh_token', ''), SHA = null, syncTmr = null, syncing = false;
-function utenteLocale(){
-  const u = {fav:{}, stati:{}, note:{}};
-  const ids = new Set(Object.keys(TS).map(k => k.split(':').slice(1).join(':')));
-  for (const id of ids) {
-    if (TS['fav:'+id]) u.fav[id] = {v: !!favs[id], ts: TS['fav:'+id]};
-    if (TS['stato:'+id]) u.stati[id] = {s: stati[id] || null, ts: TS['stato:'+id]};
-    if (TS['nota:'+id]) u.note[id] = {t: notes[id] || '', ts: TS['nota:'+id]};
+let TOKEN = store.get('gh_token', ''), SHA = null, syncTmr = null, syncing = false, ancora = false, riprovaTmr = null;
+let maxv = store.get('max', {}), schede = store.get('scheda', {});
+
+/* ---- merge utente.enc (funzioni pure: le prova tools/test_utente.mjs) ---- */
+// Ogni voce di utente.enc è {valore…, ts, da?}. Si unisce per SEZIONE + ID lotto: vince il ts più alto.
+// Tutto ciò che la dashboard non conosce (sezioni, campi dentro una voce) viene conservato così com'è.
+const SEZ = {fav:'fav', stato:'stati', nota:'note', max:'max', scheda:'scheda'};   // tipo locale -> sezione del file
+const tsDi = x => { const n = Number(x && x.ts); return n > 0 ? n : 1; };            // ts mancante o 0 = 1, mai 0
+const copiaJSON = o => JSON.parse(JSON.stringify(o || {}));
+// Applica il file remoto ai valori locali: torna l'elenco delle voci cambiate qui ({tipo, id, x}).
+function unisciRemoto(remoto, TSloc, imposta){
+  const cambiate = [];
+  for (const [tipo, sez] of Object.entries(SEZ)) {
+    for (const [id, x] of Object.entries((remoto && remoto[sez]) || {})) {
+      if (!x || typeof x !== 'object') continue;
+      const k = tipo + ':' + id, t = tsDi(x);
+      if (t > (TSloc[k] || 0)) { imposta(tipo, id, x); TSloc[k] = t; cambiate.push({tipo, id, x}); }
+    }
   }
-  return u;
+  return cambiate;
 }
+// Costruisce il file da scrivere: PARTE dal remoto e ci mette sopra solo le voci locali più recenti.
+function componiUscita(remoto, TSloc, vocePer){
+  const out = copiaJSON(remoto);
+  let scritte = 0;
+  for (const [k, t] of Object.entries(TSloc)) {
+    const i = k.indexOf(':'); if (i < 0) continue;
+    const tipo = k.slice(0, i), id = k.slice(i + 1), sez = SEZ[tipo];
+    if (!sez) continue;
+    const prima = out[sez] && out[sez][id];
+    if (prima && typeof prima === 'object' && t <= tsDi(prima)) continue;
+    const v = vocePer(tipo, id); if (!v) continue;
+    out[sez] = out[sez] || {};
+    out[sez][id] = Object.assign({}, prima && typeof prima === 'object' ? prima : {}, v, {ts: t, da: 'dash'});
+    scritte++;
+  }
+  for (const sez of ['fav', 'stati', 'note']) if (!out[sez]) out[sez] = {};
+  out._v = Math.max(Number(out._v) || 0, 2);
+  return {out, scritte};
+}
+/* ---- fine merge ---- */
+
+function imposta(tipo, id, x){
+  if (tipo === 'fav') { if (x.v) favs[id] = favs[id] || Date.now(); else delete favs[id]; }
+  else if (tipo === 'stato') { if (x.s) stati[id] = x.s; else delete stati[id]; }
+  else if (tipo === 'nota') { if (x.t) notes[id] = x.t; else delete notes[id]; }
+  else if (tipo === 'max') { if (x.n != null && x.n !== '') maxv[id] = x.n; else delete maxv[id]; }
+  else if (tipo === 'scheda') { const {ts, da, ...resto} = x; schede[id] = resto; }
+}
+function vocePer(tipo, id){
+  if (tipo === 'fav') return {v: !!favs[id]};
+  if (tipo === 'stato') return {s: stati[id] || null};
+  if (tipo === 'nota') return {t: notes[id] || ''};
+  if (tipo === 'max') return {n: maxv[id] != null ? maxv[id] : null};
+  if (tipo === 'scheda') return schede[id] ? Object.assign({}, schede[id]) : null;
+  return null;
+}
+function salvaLocale(){ store.set('preferiti', favs); store.set('stati', stati); store.set('note', notes); store.set('max', maxv); store.set('scheda', schede); store.set('ut_ts', TS); }
 function unisci(remoto){
-  let cambiato = false;
-  const applica = (tipo, map, val, set) => { for (const [id, x] of Object.entries(remoto[map] || {})) {
-    const k = tipo + ':' + id; if ((x.ts || 0) > (TS[k] || 0)) { set(id, val(x)); TS[k] = x.ts; cambiato = true; } } };
-  applica('fav', 'fav', x => !!x.v, (id, v) => { if (v) favs[id] = Date.now(); else delete favs[id]; });
-  applica('stato', 'stati', x => x.s, (id, v) => { if (v) stati[id] = v; else delete stati[id]; });
-  applica('nota', 'note', x => x.t, (id, v) => { if (v) notes[id] = v; else delete notes[id]; });
-  if (cambiato) { store.set('preferiti', favs); store.set('stati', stati); store.set('note', notes); store.set('ut_ts', TS); }
-  return cambiato;
+  const c = unisciRemoto(remoto, TS, imposta);
+  if (c.length) salvaLocale();
+  return c;
+}
+// Dopo un merge: rende visibile il valore finale (lista, scheda aperta) e dice da dove arriva.
+function mostraEsito(cambiate){
+  const utili = cambiate.filter(c => c.tipo !== 'scheda');
+  if (!utili.length) return;
+  render();
+  if (current && utili.some(c => c.id === current.id) && document.activeElement?.id !== 'pnote') openPanel(current.id);
+  const fonte = x => x.da === 'bot' ? 'da Telegram' : 'da un altro dispositivo';
+  if (utili.length === 1) {
+    const {tipo, id, x} = utili[0], a = ASTE.find(z => z.id === id), nome = a ? '“' + a.titolo.slice(0, 40) + '…” ' : '';
+    const cosa = tipo === 'fav' ? (x.v ? 'ora la segui' : 'non la segui più') : tipo === 'stato' ? (x.s ? 'stato: ' + (STATO_LBL[x.s] || x.s) : 'stato tolto')
+               : tipo === 'nota' ? (x.t ? 'nota aggiornata' : 'nota tolta') : 'offerta massima aggiornata';
+    toast(`Aggiornato ${fonte(x)}: ${nome}${cosa}`);
+  } else toast(`${utili.length} modifiche arrivate ${utili.every(c => c.x.da === 'bot') ? 'da Telegram' : 'da altri dispositivi'}`);
 }
 function syncStato(cls, txt){ const b = $('#syncbtn'); b.className = 'sync ' + cls; b.querySelector('span').textContent = txt; }
+const oraBreve = () => new Date().toLocaleTimeString('it-IT', {hour:'2-digit', minute:'2-digit'});
 async function ghGet(){
   const r = await fetch(`https://api.github.com/repos/${REPO}/contents/utente.enc?t=${Date.now()}`, {headers:{Authorization:'Bearer ' + TOKEN, Accept:'application/vnd.github+json'}, cache:'no-store'});
   if (r.status === 404) { SHA = null; return null; }
@@ -567,30 +624,44 @@ async function ghGet(){
   return obj.ct ? decifra(obj, PW) : obj;
 }
 async function sincronizza(){
-  if (!TOKEN || !REPO || syncing) return;
+  if (!TOKEN || !REPO) return;
+  if (syncing) { ancora = true; return; }          // una modifica arrivata durante il giro: si rifà subito dopo
   if (!PW) { syncStato('err', 'Serve la password dei dati'); return; }
-  syncing = true; syncStato('run', 'Sincronizzo…');
+  syncing = true; ancora = false; clearTimeout(riprovaTmr); syncStato('run', 'Sincronizzo…');
+  let arrivate = [];
   try {
     for (let tent = 0; tent < 3; tent++) {
-      const remoto = await ghGet();
-      if (remoto) unisci(remoto);
-      const loc = utenteLocale();
-      const corpo = {message:'Stelle, stati e note dalla dashboard', content:b64e(new TextEncoder().encode(await cifraJS(loc, PW)))};
+      const remoto = (await ghGet()) || {};
+      arrivate = arrivate.concat(unisci(remoto));
+      const {out, scritte} = componiUscita(remoto, TS, vocePer);
+      if (!scritte && SHA) { syncStato('ok', 'Sincronizzato ' + oraBreve()); mostraEsito(arrivate); return; }   // niente di nuovo da scrivere
+      const corpo = {message:'Stelle, stati e note dalla dashboard', content:b64e(new TextEncoder().encode(await cifraJS(out, PW)))};
       if (SHA) corpo.sha = SHA;
       const r = await fetch(`https://api.github.com/repos/${REPO}/contents/utente.enc`, {method:'PUT', headers:{Authorization:'Bearer ' + TOKEN, Accept:'application/vnd.github+json'}, body:JSON.stringify(corpo)});
-      if (r.ok) { SHA = (await r.json()).content.sha; syncStato('ok', 'Sincronizzato'); render(); return; }
+      if (r.ok) { SHA = (await r.json()).content.sha; syncStato('ok', 'Sincronizzato ' + oraBreve()); mostraEsito(arrivate); return; }
       if (r.status !== 409 && r.status !== 422) throw new Error('GitHub ' + r.status);
+      await new Promise(ok => setTimeout(ok, 600 * (tent + 1)));     // qualcuno ha scritto nel frattempo: rileggo e riunisco
     }
-    throw new Error('conflitto');
+    syncStato('err', 'Conflitto, riprovo tra 30 s');
+    riprovaTmr = setTimeout(sincronizza, 30000);
+    mostraEsito(arrivate);
   } catch(e) { syncStato('err', e.message === 'GitHub 401' || e.message === 'GitHub 403' ? 'Token non valido' : 'Sincronizzazione non riuscita'); }
-  finally { syncing = false; }
+  finally { syncing = false; if (ancora) { ancora = false; setTimeout(sincronizza, 300); } }
 }
 async function scaricaUtente(){
   if (!TOKEN || !REPO || !PW) return;
-  try { syncStato('run', 'Sincronizzo…'); const r = await ghGet(); if (r && unisci(r)) render(); syncStato('ok', 'Sincronizzato'); }
+  if (syncing) { ancora = true; return; }
+  try { syncStato('run', 'Sincronizzo…'); const r = await ghGet(); if (r) mostraEsito(unisci(r)); syncStato('ok', 'Sincronizzato ' + oraBreve()); }
   catch(e) { syncStato('err', 'Sincronizzazione non riuscita'); }
 }
-function segna(tipo, id){ TS[tipo + ':' + id] = Date.now(); store.set('ut_ts', TS); clearTimeout(syncTmr); if (TOKEN) syncTmr = setTimeout(sincronizza, 2500); }
+// ts monotono per voce: anche con l'orologio del dispositivo indietro, una modifica fatta DOPO aver visto
+// il valore remoto ha sempre un ts più alto di quel valore, quindi vince.
+function segna(tipo, id){ const k = tipo + ':' + id; TS[k] = Math.max(Date.now(), (TS[k] || 0) + 1); store.set('ut_ts', TS); clearTimeout(syncTmr); if (TOKEN) syncTmr = setTimeout(sincronizza, 2500); }
+function segnaScheda(a){
+  if (!a) return;
+  schede[a.id] = {t: (a.titolo || '').slice(0, 150), f: a.fonte || '', u: a.url || '', sc: a.scadenza || null};
+  store.set('scheda', schede); segna('scheda', a.id);
+}
 
 let ARCH = null;
 async function archivio(){ if (ARCH) return ARCH; try { ARCH = await scaricaDati('archivio'); } catch(e) { ARCH = []; } return ARCH; }
@@ -909,6 +980,7 @@ function shareText(a, noLink){
 function setStato(id, k){
   if (stati[id] === k) delete stati[id]; else stati[id] = k;
   store.set('stati', stati); segna('stato', id);
+  if (stati[id]) segnaScheda(ASTE.find(a => a.id === id));
   document.querySelectorAll('#pstati [data-set]').forEach(b => { const on = stati[id] === b.dataset.set; b.setAttribute('aria-pressed', on); b.className = on ? 'st-' + b.dataset.set : ''; });
   renderStatiSide();
   toast(stati[id] ? 'Segnata come: ' + STATO_LBL[stati[id]] : 'Stato tolto');
@@ -1007,6 +1079,7 @@ let tt; function toast(m){ const t = $('#toast'); t.textContent = m; t.classList
 function toggleFav(id){
   if (favs[id]) delete favs[id]; else favs[id] = Date.now();
   store.set('preferiti', favs); segna('fav', id);
+  if (favs[id]) segnaScheda(ASTE.find(a => a.id === id));
   return !!favs[id];
 }
 
