@@ -30,6 +30,7 @@ import yaml
 from bs4 import BeautifulSoup
 
 import extra
+import utente as U
 from cifra import cifra, decifra, e_cifrato
 
 ROOT = Path(__file__).resolve().parent
@@ -1212,7 +1213,7 @@ def main():
     if ripartenza:
         log(f"RIPARTENZA DA ZERO ({rip})")
         dati = {"aste": [], "stato": {"ripartenza": rip, **{k: stato_prec[k] for k in
-                ("coordinate", "demanio_bandi", "prezzi_metalli", "notifiche") if k in stato_prec}}}
+                ("coordinate", "demanio_bandi", "prezzi_metalli", "notifiche", "alias") if k in stato_prec}}}
     esistenti = {a["id"]: a for a in dati.get("aste", [])}
     ultimo = dati.get("aggiornato")
     primo_avvio = not ultimo
@@ -1330,6 +1331,12 @@ def main():
 
     # --- doppioni dichiarati (AsteBusiness indica il numero PVP)
     pvp_ids = {a["id"] for a in raccolti if a["fonte"] == "PVP"} | {k for k in esistenti if k.startswith("pvp-")}
+    # alias: {vecchio_id: {"a": id_pvp, "d": data}} — stelle, stati e note sul doppione seguono l'asta PVP
+    alias_reg = stato.setdefault("alias", {})
+    alias_prima = {k: v["a"] for k, v in alias_reg.items() if isinstance(v, dict) and v.get("a")}
+    for a in raccolti:
+        if a.get("pvp_id") and f"pvp-{a['pvp_id']}" in pvp_ids:
+            extra.registra_alias(alias_reg, a["id"], f"pvp-{a['pvp_id']}", a, oggi_d.isoformat())
     raccolti = [a for a in raccolti if not (a.get("pvp_id") and f"pvp-{a['pvp_id']}" in pvp_ids)]
 
     # --- filtra, unisci, individua i nuovi
@@ -1371,7 +1378,8 @@ def main():
 
     # --- separa attive e chiuse
     soglia = (oggi_d - dt.timedelta(days=1)).isoformat()
-    tenute, chiuse = [], []
+    soglia_chiuse = (oggi_d - dt.timedelta(days=30)).isoformat()
+    tenute, chiuse, chiuse_recenti = [], [], []
     # regola unica di "seguita" (extra.aste_seguite): stella accesa, oppure stato Da valutare /
     # Sopralluogo / Offerta fatta. Le stelle tolte e gli stati Vinta / Scartata non tengono più il lotto.
     utente = carica_utente()
@@ -1379,12 +1387,19 @@ def main():
         seguite = set(stato.get("seguite_ultime") or [])
         log(f"  Aste seguite: uso l'elenco del giro precedente ({len(seguite)})")
     else:
+        utente = U.rimappa(utente, alias_prima)       # ID dei doppioni già noti -> ID PVP
         seguite = extra.aste_seguite(utente)
         stato["seguite_ultime"] = sorted(seguite)
+    # chiuse da tenere in dashboard 30 giorni ("Chiuse di recente"): seguite, oppure Offerta fatta / Vinta
+    da_tenere_chiuse = seguite | {k for k in (utente or {}).get("stati") or {} if U.stato(utente, k) in ("offerta", "vinta")}
     for a in esistenti.values():
         if a["scadenza"] and a["scadenza"][:10] < soglia:
             chiuse.append(a)
+            if a["id"] in da_tenere_chiuse and a["scadenza"][:10] >= soglia_chiuse:
+                a["chiusa"] = True
+                chiuse_recenti.append(a)
             continue
+        a.pop("chiusa", None)          # riaperta o rinviata: torna tra le attive
         # i lotti già in dashboard ripassano dai filtri attuali (categorie nuove, città, esclusioni);
         # quelli che segui (stella o stato) restano comunque
         riclassifica(a)
@@ -1393,12 +1408,19 @@ def main():
         if a["fonte"] in elenco_completo and a["id"] not in elenco_completo[a["fonte"]]:
             continue
         if a.get("pvp_id") and f"pvp-{a['pvp_id']}" in pvp_ids:
+            extra.registra_alias(alias_reg, a["id"], f"pvp-{a['pvp_id']}", a, oggi_d.isoformat())
             continue
         tenute.append(a)
 
-    tenute, n_doppi = extra.togli_doppioni(tenute)
+    tenute, n_doppi, coppie = extra.togli_doppioni(tenute)
     if n_doppi:
         log(f"  Doppioni tra portali tolti: {n_doppi}")
+    for a, id_pvp in coppie:
+        extra.registra_alias(alias_reg, a["id"], id_pvp, a, oggi_d.isoformat())
+    alias = extra.pota_alias(alias_reg, oggi_d.isoformat(), {a["id"] for a in tenute})
+    nuovi_alias = set(alias) - set(alias_prima)
+    if nuovi_alias:
+        log(f"  Alias nuovi (doppione -> PVP): {len(nuovi_alias)} · totale {len(alias)}")
     extra.assegna_km(tenute, casa_xy, stato.setdefault("coordinate", {}))
     try:
         prezzi_met = extra.prezzi_metalli(cfg, stato)
@@ -1422,6 +1444,8 @@ def main():
     archivio = leggi_dato("archivio", [])
     extra.archivia(archivio, chiuse, chiave_storico, oggi_d.isoformat())
     extra.segna_deserte(archivio, tenute, chiave_storico)
+    if chiuse_recenti:
+        log(f"  Chiuse di recente tenute in dashboard: {len(chiuse_recenti)}")
 
     # --- salvataggio (usato anche come "checkpoint" subito dopo gli invii Telegram)
     def salva():
@@ -1436,7 +1460,8 @@ def main():
                                                   if v[1] >= (oggi_d - dt.timedelta(days=730)).isoformat()},
                       "demanio_bandi": dict(list(cache_bandi.items())[-300:]),
                       "fonti_inizializzate": sorted(inizializzate | {k for k, v in esito_fonti.items() if v.get("ok")})},
-            "aste": tenute,
+            "aste": tenute + chiuse_recenti,     # le chiuse hanno "chiusa": true
+            "alias": alias,
         }
         scrivi_dato("aste", out)
         scrivi_dato("archivio", archivio)
@@ -1489,6 +1514,8 @@ def main():
     if not cfg.get("avvisi_in_pausa") and not primo_avvio:
         # utente.enc riletto ADESSO da GitHub: valgono anche le stelle messe durante questo giro
         utente_ora = carica_utente()
+        if utente_ora is not None:
+            utente_ora = U.rimappa(utente_ora, alias)   # stella sul doppione = stella sull'asta PVP
         if utente_ora is None:
             log("  utente.enc illeggibile: promemoria e aggiornamenti sulle aste seguite rimandati al prossimo giro")
         else:

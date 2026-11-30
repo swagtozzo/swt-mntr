@@ -130,6 +130,26 @@ def risolvi(id_: str, alias: dict | None, salti: int = 3) -> str:
     return id_
 
 
+def rimappa(dati: dict | None, alias: dict | None) -> dict:
+    """Vista di utente.enc con gli ID risolti tramite gli alias: una stella, uno stato, una nota o un
+    massimo messi su un lotto poi riconosciuto come doppione valgono per il lotto PVP che lo sostituisce.
+    Se entrambi gli ID hanno una voce, vince il ts più alto. Il file vero non viene toccato."""
+    out = copy.deepcopy(dati) if isinstance(dati, dict) else vuoto()
+    if not alias:
+        return out
+    for sez, voci in list(out.items()):
+        if sez.startswith("_") or not isinstance(voci, dict):
+            continue
+        nuove = {}
+        for id_, x in voci.items():
+            r = risolvi(id_, alias)
+            prima = nuove.get(r)
+            if prima is None or (isinstance(x, dict) and isinstance(prima, dict) and ts_di(x) > ts_di(prima)):
+                nuove[r] = x
+        out[sez] = nuove
+    return out
+
+
 def voce(dati: dict, sez: str, id_: str, valori: dict, da: str) -> dict:
     """Voce nuova con ts monotono: più recente sia dell'orologio sia della voce attuale."""
     prima = (dati.get(sez) or {}).get(id_)

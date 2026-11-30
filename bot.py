@@ -129,13 +129,24 @@ class Utente:
         self.arch = U.da_ambiente(CHIAVE)
         self.dati, _ = self.arch.leggi()
         self.mod = {}
+        # alias dei doppioni (lotto di un altro portale riconosciuto come asta PVP): dal monitor, in aste.enc
+        self.alias = dash().get("alias") or {}
+
+    def r(self, id_):
+        """ID risolto: un'azione su un doppione vale per l'asta PVP che lo sostituisce."""
+        return U.risolvi(id_, self.alias) if id_ else id_
+
+    @property
+    def vista(self) -> dict:
+        return U.rimappa(self.dati, self.alias)
 
     @property
     def cambiato(self) -> bool:
         return bool(self.mod)
 
     def _imposta(self, sez: str, id_: str, valori: dict):
-        x = U.voce(self.dati, sez, id_, valori, "bot")
+        id_ = self.r(id_)
+        x = U.voce(self.vista, sez, id_, valori, "bot")
         self.dati.setdefault(sez, {})[id_] = x
         self.mod.setdefault(sez, {})[id_] = x
 
@@ -147,30 +158,30 @@ class Utente:
 
     # lettura
     def seguite(self) -> list:
-        return U.elenco_seguite(self.dati)
+        return U.elenco_seguite(self.vista)
 
     def segue(self, id_) -> bool:
-        return U.stella(self.dati, id_)
+        return U.stella(self.vista, self.r(id_))
 
     def stato(self, id_):
-        return U.stato(self.dati, id_)
+        return U.stato(self.vista, self.r(id_))
 
     def nota(self, id_) -> str:
-        return U.nota(self.dati, id_)
+        return U.nota(self.vista, self.r(id_))
 
     def massimo(self, id_):
-        return U.massimo(self.dati, id_)
+        return U.massimo(self.vista, self.r(id_))
 
     # scrittura (sempre "imposta", mai "inverti": ripetere la stessa operazione dà lo stesso risultato)
     def segui(self, id_, on=True):
         self._imposta("fav", id_, {"v": bool(on)})
         if on:
-            self._scheda(id_)
+            self._scheda(self.r(id_))
 
     def imposta_stato(self, id_, s):
         self._imposta("stati", id_, {"s": s or None})
         if s:
-            self._scheda(id_)
+            self._scheda(self.r(id_))
 
     def imposta_nota(self, id_, t: str):
         self._imposta("note", id_, {"t": (t or "").strip()[:1000]})
@@ -280,7 +291,7 @@ def id_da_testo(arg: str):
 
 def titolo_asta(id_: str, ut: "Utente" = None) -> str:
     a = next((a for a in dash().get("aste", []) if a["id"] == id_), None)
-    sch = ((ut.dati.get("scheda") or {}).get(id_) or {}) if ut else {}
+    sch = ((ut.vista.get("scheda") or {}).get(id_) or {}) if ut else {}
     if not a and not sch.get("t"):
         return id_
     t = re.sub(r"\s+", " ", (a or {}).get("titolo") or sch.get("t") or id_)
@@ -503,7 +514,7 @@ def esegui(cmd, arg, imp: Impostazioni, flag: dict, ut: "Utente" = None, msg: di
             ut.segui(id_, True)
             return (f"⭐ Ora segui: <b>{titolo}</b>\nTi avviso se cambiano prezzo o data, e a 48 h, 24 h e 2 h dalla chiusura.")
         st = ut.stato(id_)
-        if not U.seguita(ut.dati, id_):
+        if not U.seguita(ut.vista, ut.r(id_)):
             return f"Non la seguivi già: {titolo}"
         ut.segui(id_, False)
         extra_txt = ""
@@ -520,7 +531,7 @@ def esegui(cmd, arg, imp: Impostazioni, flag: dict, ut: "Utente" = None, msg: di
         out = [f"⭐ <b>Aste che segui</b> ({len(ids)})"]
         for i, id_ in enumerate(ids, 1):
             a = per_id.get(id_)
-            sch = (ut.dati.get("scheda") or {}).get(id_) or {}
+            sch = (ut.vista.get("scheda") or {}).get(id_) or {}
             st, nt, mx = ut.stato(id_), ut.nota(id_), ut.massimo(id_)
             dettagli = []
             if st:
@@ -535,7 +546,7 @@ def esegui(cmd, arg, imp: Impostazioni, flag: dict, ut: "Utente" = None, msg: di
                 g = next((p for p in a.get("portali") or [] if p.get("tipo") == "V"), None)
                 prezzo = euro(a["prezzo_base"]) if a.get("prezzo_base") else "prezzo nella scheda"
                 out.append(f"\n{i}. <a href=\"{e((g or {}).get('url') or a['url'])}\">{e(titolo_asta(id_, ut))}</a>\n"
-                           f"   {e(prezzo)} · chiude {e((a.get('scadenza') or '?').replace('T', ' '))}")
+                           f"   {e(prezzo)} · {'🏁 chiusa il' if a.get('chiusa') else 'chiude'} {e((a.get('scadenza') or '?').replace('T', ' '))}")
             if dettagli:
                 out.append("   " + e(" · ".join(dettagli)))
             if nt:
@@ -830,6 +841,7 @@ def elabora(upd: list, flag: dict):
                 continue
             dato = cb.get("data") or ""
             azione, id_, valore = leggi_callback(dato)
+            id_ = ut.r(id_)
             if not id_:
                 tg("answerCallbackQuery", callback_query_id=cb["id"], text="Asta non trovata (forse è già chiusa).")
                 continue

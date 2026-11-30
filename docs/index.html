@@ -245,6 +245,8 @@ aside{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;paddi
 .share[hidden]{display:none}
 .share a,.share button{font-size:13.5px;padding:7px 13px;border-radius:999px;background:var(--sunk);border:0;text-decoration:none;color:var(--ink);font-weight:500}
 .btn.ai-go{background:var(--ink);border-color:var(--ink);color:var(--paper)}
+#poff{width:100%;max-width:220px;border-radius:var(--r);border:1px solid var(--line);background:var(--paper);padding:9px 12px;font:inherit}
+.b-chiusa{background:var(--line);color:var(--ink2)}.b-max{background:rgba(46,125,50,.12);color:#2e7d32}
 textarea{width:100%;min-height:92px;border-radius:var(--r);border:1px solid var(--line);background:var(--paper);padding:10px 12px;font:inherit;resize:vertical}
 .saved{font-size:12.5px;color:var(--green);height:16px;margin-top:4px}
 .toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,20px);background:var(--ink);color:var(--paper);padding:10px 16px;border-radius:999px;font-size:14px;opacity:0;transition:.2s;z-index:30;pointer-events:none}
@@ -409,7 +411,8 @@ textarea{width:100%;min-height:92px;border-radius:var(--r);border:1px solid var(
       <span class="quick"><button class="pill p-tag" data-q="lista" aria-pressed="false"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg><b id="cLista">0</b> nella tua lista</button><button class="pill p-occ" data-q="occasioni" aria-pressed="false"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg><b id="cOcc">0</b> occasioni</button><button class="pill p-green" data-q="nuove" aria-pressed="false"><b id="cNew">0</b> nuove 24h</button>
       <button class="pill p-red" data-q="urgenti" aria-pressed="false"><b id="cUrg">0</b> chiudono entro 48h</button>
       <button class="pill p-tag" data-q="parole" aria-pressed="false"><b id="cKw">0</b> con le tue parole</button>
-      <button class="pill" data-q="preferiti" aria-pressed="false">★ <b id="cFav">0</b> seguite</button></span>
+      <button class="pill" data-q="preferiti" aria-pressed="false">★ <b id="cFav">0</b> seguite</button>
+      <button class="pill" data-q="chiuse" id="pChi" aria-pressed="false" hidden>🏁 <b id="cChi">0</b> chiuse di recente</button></span>
       <span class="sp"></span>
       <span class="count" id="count"></span>
       <select class="sortsel" id="ordine" aria-label="Ordina">
@@ -449,7 +452,14 @@ let PW = '';                               // password dei dati cifrati (se pres
 const STATI = [['valutare','Da valutare'],['sopralluogo','Sopralluogo'],['offerta','Offerta fatta'],['vinta','Vinta'],['scartata','Scartata']];
 const STATO_LBL = Object.fromEntries(STATI);
 const BOLT = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>';
-let DATA = null, ASTE = [], shown = 50, current = null;
+let DATA = null, ASTE = [], CHIUSE = [], ALIAS = {}, shown = 50, current = null;
+/* lotti: le aste aperte (ASTE) e le "Chiuse di recente" (CHIUSE, con chiusa:true, tenute dal monitor 30 giorni) */
+const tutte = () => ASTE.concat(CHIUSE);
+const trova = id => ASTE.find(a => a.id === id) || CHIUSE.find(a => a.id === id);
+/* alias dei doppioni (dal monitor): un lotto di un altro portale riconosciuto come asta PVP */
+function risolviId(id){ const visti = new Set([id]); for (let i = 0; i < 3; i++) { const n = ALIAS[id]; if (!n || visti.has(n)) break; visti.add(n); id = n; } return id; }
+/* regola unica di "seguita" (uguale a utente.py): stella accesa, oppure stato Da valutare / Sopralluogo / Offerta fatta */
+const seguitaD = id => !!favs[id] || ['valutare', 'sopralluogo', 'offerta'].includes(stati[id]);
 
 const ICON = {
   auto_moto:'<path d="M3 13l2-5h14l2 5v4h-2"/><path d="M5 17H3v-4h18"/><circle cx="7.5" cy="17" r="2"/><circle cx="16.5" cy="17" r="2"/><path d="M9.5 17h5"/>',
@@ -596,7 +606,27 @@ function salvaLocale(){ store.set('preferiti', favs); store.set('stati', stati);
 function unisci(remoto){
   const c = unisciRemoto(remoto, TS, imposta);
   if (c.length) salvaLocale();
+  applicaAlias();
   return c;
+}
+// Una stella / stato / nota / massimo messi su un doppione (ALIAS vecchio -> PVP) vengono copiati sull'ID PVP,
+// con lo stesso ts: la dashboard mostra tutto sul lotto giusto e la copia si sincronizza come una modifica normale.
+// La voce sul vecchio ID resta com'è (niente cancellazioni); vince sempre il ts più recente.
+function applicaAlias(){
+  let n = 0;
+  const mappe = {fav: favs, stato: stati, nota: notes, max: maxv};
+  for (const vecchio of Object.keys(ALIAS)) {
+    const nuovo = risolviId(vecchio);
+    if (nuovo === vecchio) continue;
+    for (const [tipo, m] of Object.entries(mappe)) {
+      const kv = tipo + ':' + vecchio, kn = tipo + ':' + nuovo;
+      if (m[vecchio] == null || m[vecchio] === '' || !TS[kv]) continue;
+      if ((TS[kn] || 0) >= TS[kv]) continue;
+      m[nuovo] = m[vecchio]; TS[kn] = TS[kv]; n++;
+    }
+  }
+  if (n) { salvaLocale(); clearTimeout(syncTmr); if (TOKEN) syncTmr = setTimeout(sincronizza, 2500); }
+  return n;
 }
 // Dopo un merge: rende visibile il valore finale (lista, scheda aperta) e dice da dove arriva.
 function mostraEsito(cambiate){
@@ -606,7 +636,7 @@ function mostraEsito(cambiate){
   if (current && utili.some(c => c.id === current.id) && document.activeElement?.id !== 'pnote') openPanel(current.id);
   const fonte = x => x.da === 'bot' ? 'da Telegram' : 'da un altro dispositivo';
   if (utili.length === 1) {
-    const {tipo, id, x} = utili[0], a = ASTE.find(z => z.id === id), nome = a ? '“' + a.titolo.slice(0, 40) + '…” ' : '';
+    const {tipo, id, x} = utili[0], a = trova(id), nome = a ? '“' + a.titolo.slice(0, 40) + '…” ' : '';
     const cosa = tipo === 'fav' ? (x.v ? 'ora la segui' : 'non la segui più') : tipo === 'stato' ? (x.s ? 'stato: ' + (STATO_LBL[x.s] || x.s) : 'stato tolto')
                : tipo === 'nota' ? (x.t ? 'nota aggiornata' : 'nota tolta') : 'offerta massima aggiornata';
     toast(`Aggiornato ${fonte(x)}: ${nome}${cosa}`);
@@ -687,8 +717,11 @@ async function load(){
     return;
   }
   const ieri = Date.now() - 2*36e5;
-  ASTE = (DATA.aste || []).filter(a => { const d = parseD(a.scadenza); return !d || d.getTime() > ieri || favs[a.id]; });
-  ASTE.forEach(a => { if (!a.prezzo_base) a.prezzo_base = null; if (!a.offerta_minima) a.offerta_minima = null; if (!a.rialzo_minimo) a.rialzo_minimo = null; a._t = (a.titolo + ' ' + (a.descrizione||'') + ' ' + place(a) + ' ' + (a.tribunale||'') + ' ' + (a.categoria_portale||'')).toLowerCase(); a._d = a.scadenza ? dayKey(parseD(a.scadenza)) : ''; });
+  ALIAS = DATA.alias || {};
+  applicaAlias();
+  CHIUSE = (DATA.aste || []).filter(a => a.chiusa);
+  ASTE = (DATA.aste || []).filter(a => { if (a.chiusa) return false; const d = parseD(a.scadenza); return !d || d.getTime() > ieri || seguitaD(a.id); });
+  tutte().forEach(a => { if (!a.prezzo_base) a.prezzo_base = null; if (!a.offerta_minima) a.offerta_minima = null; if (!a.rialzo_minimo) a.rialzo_minimo = null; a._t = (a.titolo + ' ' + (a.descrizione||'') + ' ' + place(a) + ' ' + (a.tribunale||'') + ' ' + (a.categoria_portale||'')).toLowerCase(); a._d = a.scadenza ? dayKey(parseD(a.scadenza)) : ''; });
   renderHealth(); buildSide(); syncControls(); render();
   if (TOKEN) scaricaUtente(); else syncStato('', 'Solo questo dispositivo');
 }
@@ -723,7 +756,7 @@ function buildSide(){
 
 function renderStatiSide(){
   if (!Array.isArray(st.stati)) st.stati = [];
-  const n = {}; ASTE.forEach(a => { const s = stati[a.id]; if (s) n[s] = (n[s]||0) + 1; });
+  const n = {}; tutte().forEach(a => { const s = stati[a.id]; if (s) n[s] = (n[s]||0) + 1; });
   $('#stati').innerHTML = STATI.map(([k,l]) => `<button class="opt" data-stato="${k}" aria-pressed="${st.stati.includes(k)}"><span class="badge st-${k}">${l}</span><span class="cnt">${n[k] || 0}</span></button>`).join('')
     + '<p style="font-size:12.5px;color:var(--ink3);margin:6px 6px 0">Le scartate restano nascoste finché non le selezioni qui.</p>';
 }
@@ -739,24 +772,25 @@ function syncControls(){
 function filtered(skipDay){
   const words = st.q.toLowerCase().split(/\s+/).filter(Boolean);
   const pmin = parseFloat(st.pmin), pmax = parseFloat(st.pmax);
-  const Q = new Set(st.quick), now = Date.now();
-  return ASTE.filter(a => {
+  const Q = new Set(st.quick), now = Date.now(), chiuse = Q.has('chiuse');
+  if (chiuse) skipDay = true;                 // le chiuse non hanno un giorno sulla barra dei prossimi giorni
+  return (chiuse ? CHIUSE : ASTE).filter(a => {
     if (st.cats.length && !st.cats.includes(a.categoria)) return false;
     if (st.srcs.length && !st.srcs.includes(a.fonte)) return false;
     if (st.regione && a.regione !== st.regione) return false;
     if (st.km && (a.km == null || a.km > +st.km)) return false;
     if (a.prezzo_base == null) { if ((!isNaN(pmin) || !isNaN(pmax)) && !st.noprice) return false; }
     else { if (!isNaN(pmin) && a.prezzo_base < pmin) return false; if (!isNaN(pmax) && a.prezzo_base > pmax) return false; }
-    if (Q.has('nuove') && !isNew(a)) return false;
+    if (!chiuse && Q.has('nuove') && !isNew(a)) return false;
     if (Q.has('parole') && !(a.parole && a.parole.length)) return false;
-    if (Q.has('preferiti') && !favs[a.id]) return false;
+    if (Q.has('preferiti') && !seguitaD(a.id)) return false;
     if (Q.has('occasioni') && !a.occasione) return false;
     if (Q.has('lista') && !(a.lista && a.lista.length)) return false;
     if (st.lista.length && !(a.lista || []).some(n => st.lista.includes(n))) return false;
     const sa = stati[a.id];
     if (st.stati.length) { if (!st.stati.includes(sa)) return false; }
     else if (sa === 'scartata') return false;
-    if (Q.has('urgenti')) { const d = parseD(a.scadenza); if (!d || d - now > 48*36e5 || d < now) return false; }
+    if (!chiuse && Q.has('urgenti')) { const d = parseD(a.scadenza); if (!d || d - now > 48*36e5 || d < now) return false; }
     if (!skipDay && st.day && a._d !== st.day) return false;
     for (const w of words) if (!a._t.includes(w)) return false;
     return true;
@@ -799,7 +833,7 @@ function priceHtml(a){
 }
 function metaHtml(a){
   const sa = stati[a.id];
-  return `<div class="meta">${(a.lista || []).map(n => `<span class="badge b-lista">★ ${esc(n)}</span>`).join('')}${a.occasione ? `<span class="badge b-occ" title="${esc(a.occasione.motivi.join(' · '))}">${BOLT}Occasione</span>` : ''}${sa ? `<span class="badge st-${sa}">${STATO_LBL[sa]}</span>` : ''}<span class="cat" style="color:${CAT_COL[a.categoria]}">${svg(a.categoria)}<span style="color:var(--ink2)">${esc(DATA.categorie[a.categoria] || a.categoria)}</span></span>
+  return `<div class="meta">${(a.lista || []).map(n => `<span class="badge b-lista">★ ${esc(n)}</span>`).join('')}${a.occasione ? `<span class="badge b-occ" title="${esc(a.occasione.motivi.join(' · '))}">${BOLT}Occasione</span>` : ''}${a.chiusa ? `<span class="badge b-chiusa">Chiusa ${esc(whenText(a.scadenza))}</span>` : ''}${sa ? `<span class="badge st-${sa}">${STATO_LBL[sa]}</span>` : ''}${maxv[a.id] ? `<span class="badge b-max">max ${euro(maxv[a.id])}</span>` : ''}<span class="cat" style="color:${CAT_COL[a.categoria]}">${svg(a.categoria)}<span style="color:var(--ink2)">${esc(DATA.categorie[a.categoria] || a.categoria)}</span></span>
     ${isNew(a) ? '<span class="badge b-new">nuova</span>' : ''}<span class="badge b-src">${esc(a.fonte)}${gestore(a) ? ` › ${esc(gestore(a).nome)}` : ''}</span>
     ${(a.parole||[]).slice(0,4).map(p => `<span class="kw">${esc(p)}</span>`).join('')}</div>`;
 }
@@ -844,19 +878,24 @@ function render(){
   if (!DATA) return;
   const noDay = filtered(true);
   renderRail(noDay);
-  const list = sortList(st.day ? noDay.filter(a => a._d === st.day) : noDay);
+  const inChiuse = st.quick.includes('chiuse');
+  const list = inChiuse ? noDay.sort((a, b) => (b.scadenza || '').localeCompare(a.scadenza || ''))   // chiuse: le più recenti prima
+                        : sortList(st.day ? noDay.filter(a => a._d === st.day) : noDay);
   const now = Date.now();
   $('#cNew').textContent = ASTE.filter(isNew).length.toLocaleString('it-IT');
   $('#cUrg').textContent = ASTE.filter(a => { const d = parseD(a.scadenza); return d && d > now && d - now <= 48*36e5; }).length.toLocaleString('it-IT');
   $('#cLista').textContent = ASTE.filter(a => a.lista && a.lista.length).length.toLocaleString('it-IT');
   $('#cOcc').textContent = ASTE.filter(a => a.occasione && (!a.scadenza || parseD(a.scadenza) > now)).length.toLocaleString('it-IT');
   $('#cKw').textContent = ASTE.filter(a => a.parole && a.parole.length).length.toLocaleString('it-IT');
-  $('#cFav').textContent = Object.keys(favs).filter(id => ASTE.some(a => a.id === id)).length;
+  $('#cFav').textContent = ASTE.filter(a => seguitaD(a.id)).length;
+  $('#cChi').textContent = CHIUSE.length; $('#pChi').hidden = !CHIUSE.length && !inChiuse;
   $('#count').innerHTML = `<b>${list.length.toLocaleString('it-IT')}</b> aste`;
   renderActive();
   const slice = list.slice(0, shown);
   if (!list.length) {
-    $('#results').innerHTML = st.quick.includes('preferiti')
+    $('#results').innerHTML = inChiuse
+      ? '<div class="empty"><b>Nessuna asta chiusa di recente</b>Qui restano per 30 giorni le aste chiuse che seguivi o con stato Offerta fatta / Vinta.</div>'
+      : st.quick.includes('preferiti')
       ? '<div class="empty"><b>Non segui ancora nessuna asta</b>Tocca la stella su un\'asta per ritrovarla qui.</div>'
       : '<div class="empty"><b>Nessuna asta con questi filtri</b>Togli qualche filtro qui sopra o allarga il prezzo.</div>';
   } else {
@@ -877,7 +916,7 @@ function save(debounce){
 
 /* ---------- dettaglio ---------- */
 function openPanel(id){
-  const a = ASTE.find(x => x.id === id); if (!a) return;
+  const a = trova(id); if (!a) return;
   current = a;
   const c = countdown(a.scadenza), fav = !!favs[a.id];
   const facts = [
@@ -945,8 +984,10 @@ function openPanel(id){
           <button data-share="copy">Copia testo</button>
           ${navigator.share ? '<button data-share="native">Altro…</button>' : ''}
         </div></div>
+      <div class="psec"><label for="poff" style="font-weight:600;display:block;margin-bottom:6px">Offerta massima €</label>
+        <input id="poff" type="number" inputmode="decimal" min="0" step="100" placeholder="es. 12000" value="${maxv[a.id] ?? ''}"><div class="saved" id="poffsaved"></div></div>
       <div class="psec"><label for="pnote" style="font-weight:600;display:block;margin-bottom:6px">Le tue note</label>
-        <textarea id="pnote" placeholder="Custode, sopralluogo, offerta massima, cauzione…">${esc(notes[a.id] || '')}</textarea><div class="saved" id="psaved"></div></div>
+        <textarea id="pnote" placeholder="Custode, sopralluogo, cauzione…">${esc(notes[a.id] || '')}</textarea><div class="saved" id="psaved"></div></div>
     </div>`;
   $('#panel').classList.add('on'); $('#scrim').classList.add('on');
   calcola(); mostraArchivio(a);
@@ -980,7 +1021,7 @@ function shareText(a, noLink){
 function setStato(id, k){
   if (stati[id] === k) delete stati[id]; else stati[id] = k;
   store.set('stati', stati); segna('stato', id);
-  if (stati[id]) segnaScheda(ASTE.find(a => a.id === id));
+  if (stati[id]) segnaScheda(trova(id));
   document.querySelectorAll('#pstati [data-set]').forEach(b => { const on = stati[id] === b.dataset.set; b.setAttribute('aria-pressed', on); b.className = on ? 'st-' + b.dataset.set : ''; });
   renderStatiSide();
   toast(stati[id] ? 'Segnata come: ' + STATO_LBL[stati[id]] : 'Stato tolto');
@@ -1079,7 +1120,7 @@ let tt; function toast(m){ const t = $('#toast'); t.textContent = m; t.classList
 function toggleFav(id){
   if (favs[id]) delete favs[id]; else favs[id] = Date.now();
   store.set('preferiti', favs); segna('fav', id);
-  if (favs[id]) segnaScheda(ASTE.find(a => a.id === id));
+  if (favs[id]) segnaScheda(trova(id));
   return !!favs[id];
 }
 
@@ -1138,6 +1179,12 @@ $('#panel').addEventListener('click', e => {
 });
 $('#panel').addEventListener('input', e => { if (e.target.closest('#pcalc')) { if (e.target.dataset.c === 'dir' && current) { const m = store.get('diritti', {}); m[portaleDi(current)] = parseFloat(e.target.value) || 0; store.set('diritti', m); } calcola(); } });
 $('#panel').addEventListener('change', e => { if (e.target.closest('#pcalc')) calcola(); });
+let mt; $('#panel').addEventListener('input', e => {
+  if (e.target.id !== 'poff' || !current) return;
+  const id = current.id, n = Math.round(parseFloat(String(e.target.value).replace(',', '.')));
+  if (n > 0) maxv[id] = n; else delete maxv[id];
+  clearTimeout(mt); mt = setTimeout(() => { store.set('max', maxv); segna('max', id); $('#poffsaved').textContent = TOKEN ? 'Salvata e sincronizzata (la vede anche il bot)' : 'Salvata su questo dispositivo'; }, 600);
+});
 let nt; $('#panel').addEventListener('input', e => {
   if (e.target.id !== 'pnote' || !current) return;
   const v = e.target.value.trim(); if (v) notes[current.id] = v; else delete notes[current.id];

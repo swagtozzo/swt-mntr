@@ -90,7 +90,7 @@ def togli_doppioni(aste: list) -> list:
     for a in aste:
         if a["fonte"] == "PVP" and a.get("scadenza"):
             pvp_per_giorno.setdefault(a["scadenza"][:10], []).append(a)
-    tenute, tolti = [], 0
+    tenute, tolti, coppie = [], 0, []
     for a in aste:
         if a["fonte"] == "PVP" or not a.get("scadenza") or a["fonte"] == "Demanio":
             tenute.append(a)
@@ -115,9 +115,48 @@ def togli_doppioni(aste: list) -> list:
             if not doppio.get("immagine") and a.get("immagine"):
                 doppio["immagine"] = a["immagine"]
             tolti += 1
+            coppie.append((a, doppio["id"]))
         else:
             tenute.append(a)
-    return tenute, tolti
+    return tenute, tolti, coppie
+
+
+# ---------------------------------------------------------------- alias dei doppioni
+
+def alias_sicuro(a: dict | None, vecchio: str, nuovo: str) -> bool:
+    """Un alias porta stelle, stati e note da `vecchio` a `nuovo`: solo verso un lotto PVP, mai da un PVP.
+    Gobid: l'ID è quello dell'ASTA (gobid-<numero>), che può contenere più lotti: alias solo se l'ID ha
+    il formato atteso e l'asta ha un solo lotto, altrimenti si rischia di spostare la stella sul lotto sbagliato."""
+    if not vecchio or not nuovo or vecchio == nuovo or not nuovo.startswith("pvp-") or vecchio.startswith("pvp-"):
+        return False
+    if vecchio.startswith("gobid-") or (a or {}).get("fonte") == "Gobid":
+        if not re.fullmatch(r"gobid-\d+", vecchio):
+            return False
+        lotti = str((a or {}).get("lotto") or "").strip().lower()
+        if lotti not in ("", "1 lotti", "1 lotto"):
+            return False
+    return True
+
+
+def registra_alias(registro: dict, vecchio: str, nuovo: str, a: dict | None, oggi_iso: str) -> bool:
+    """registro = {vecchio: {"a": nuovo, "d": ultima conferma}}. Il primo abbinamento resta:
+    un lotto non salta da un'asta PVP a un'altra se un giro lo abbina diversamente."""
+    if not alias_sicuro(a, vecchio, nuovo):
+        return False
+    x = registro.get(vecchio)
+    if x and x.get("a") != nuovo:
+        return False
+    registro[vecchio] = {"a": nuovo, "d": oggi_iso}
+    return True
+
+
+def pota_alias(registro: dict, oggi_iso: str, presenti: set, giorni: int = 365) -> dict:
+    """Toglie gli alias non confermati da `giorni` e quelli il cui lotto è tornato in dashboard da solo
+    (non è più un doppione). Torna la mappa semplice {vecchio: nuovo} per dashboard, bot ed extra."""
+    soglia = (dt.date.fromisoformat(oggi_iso) - dt.timedelta(days=giorni)).isoformat()
+    for k in [k for k, v in registro.items() if not isinstance(v, dict) or (v.get("d") or "") < soglia or k in presenti]:
+        del registro[k]
+    return {k: v["a"] for k, v in registro.items()}
 
 
 # ---------------------------------------------------------------- archivio dei lotti chiusi
