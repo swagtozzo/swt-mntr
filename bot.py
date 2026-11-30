@@ -155,6 +155,10 @@ class Utente:
         if a:
             self._imposta("scheda", id_, {"t": (a.get("titolo") or "")[:150], "f": a.get("fonte") or "",
                                           "u": a.get("url") or "", "sc": a.get("scadenza")})
+        elif id_ in DAL_MESSAGGIO:
+            # avviso appena arrivato: il monitor non ha ancora finito il giro e salvato i dati
+            t, u = DAL_MESSAGGIO[id_]
+            self._imposta("scheda", id_, {"t": t[:150], "f": id_.split("-")[0].upper(), "u": u, "sc": None})
 
     # lettura
     def seguite(self) -> list:
@@ -260,8 +264,31 @@ def intento_callback(dato: str, msg: dict):
     return True
 
 
+# titolo e link letti dall'avviso stesso, per i lotti appena avvisati che non sono ancora nei dati del monitor
+# (il monitor manda gli avvisi a metà giro e salva i dati solo alla fine: 2-5 minuti dopo)
+DAL_MESSAGGIO = {}
+
+
+def ricorda_messaggio(id_: str, msg: dict):
+    if not id_ or not msg:
+        return
+    righe = [r.strip() for r in (msg.get("text") or msg.get("caption") or "").splitlines() if r.strip()]
+    if not righe:
+        return
+    titolo = re.sub(r"^[^\w(]+", "", righe[0]).strip()       # via l'emoji iniziale
+    url = next((b["url"] for r in ((msg.get("reply_markup") or {}).get("inline_keyboard") or []) for b in r
+                if b.get("url", "").startswith("http") and "Scheda" in (b.get("text") or "")), "")
+    DAL_MESSAGGIO[id_] = (titolo or id_, url)
+
+
 def id_da_messaggio(msg: dict):
     """L'asta di un avviso: dal pulsante "Segui" (avvisi nuovi) o dai link dei pulsanti (avvisi vecchi)."""
+    id_ = _id_da_messaggio(msg)
+    ricorda_messaggio(id_, msg)
+    return id_
+
+
+def _id_da_messaggio(msg: dict):
     righe = ((msg.get("reply_markup") or {}).get("inline_keyboard")) or []
     bottoni = [b for r in righe for b in r]
     for b in bottoni:
@@ -292,9 +319,10 @@ def id_da_testo(arg: str):
 def titolo_asta(id_: str, ut: "Utente" = None) -> str:
     a = next((a for a in dash().get("aste", []) if a["id"] == id_), None)
     sch = ((ut.vista.get("scheda") or {}).get(id_) or {}) if ut else {}
-    if not a and not sch.get("t"):
+    dal_msg = (DAL_MESSAGGIO.get(id_) or ("", ""))[0]
+    if not a and not sch.get("t") and not dal_msg:
         return id_
-    t = re.sub(r"\s+", " ", (a or {}).get("titolo") or sch.get("t") or id_)
+    t = re.sub(r"\s+", " ", (a or {}).get("titolo") or sch.get("t") or dal_msg or id_)
     return t[:80] + ("…" if len(t) > 80 else "")
 
 
@@ -842,6 +870,7 @@ def elabora(upd: list, flag: dict):
             dato = cb.get("data") or ""
             azione, id_, valore = leggi_callback(dato)
             id_ = ut.r(id_)
+            ricorda_messaggio(id_, msg)
             if not id_:
                 tg("answerCallbackQuery", callback_query_id=cb["id"], text="Asta non trovata (forse è già chiusa).")
                 continue
