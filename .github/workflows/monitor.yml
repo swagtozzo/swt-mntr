@@ -63,6 +63,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           CHIAVE_DATI: ${{ secrets.CHIAVE_DATI }}
+          GH_TOKEN: ${{ github.token }}   # solo per rileggere utente.enc aggiornato (lettura)
         run: python monitor.py
 
       # Gira anche se monitor.py è uscito con errore: se ha scritto lo stato (checkpoint dopo

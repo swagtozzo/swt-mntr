@@ -1154,16 +1154,49 @@ def carica_impostazioni() -> dict:
     return cfg
 
 
-def carica_utente() -> dict:
-    """Stelle, stati e note sincronizzati dalla dashboard (utente.enc nel repository)."""
+def _apri_utente(t: str) -> dict:
+    return decifra(t, CHIAVE) if (CHIAVE and e_cifrato(t)) else json.loads(t)
+
+
+def carica_utente() -> dict | None:
+    """Stelle, stati e note sincronizzati da dashboard e bot (utente.enc).
+
+    Prima la versione ATTUALE su GitHub (API, con il GITHUB_TOKEN del workflow): così una stella messa
+    dal telefono mentre il giro è in corso vale già per questo giro. Se l'API non risponde, la copia
+    presa a inizio giro. Torna {} se il file non esiste, None se non si riesce a leggerlo:
+    in quel caso chi chiama NON deve trattarlo come "nessuna asta seguita"."""
+    token, repo = os.environ.get("GH_TOKEN", ""), os.environ.get("GITHUB_REPOSITORY", "")
+    if token and repo:
+        try:
+            r = requests.get(f"https://api.github.com/repos/{repo}/contents/utente.enc",
+                             params={"ref": os.environ.get("GITHUB_REF_NAME") or "main", "t": int(time.time())},
+                             headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github.raw+json",
+                                      "X-GitHub-Api-Version": "2022-11-28"}, timeout=30)
+            if r.status_code == 404:
+                log("  utente.enc: non c'è ancora su GitHub")
+                return {}
+            r.raise_for_status()
+            u = _apri_utente(r.text)
+            log(f"  utente.enc letto da GitHub: {_riassunto_utente(u)}")
+            return u
+        except Exception as e:  # noqa: BLE001
+            log(f"  utente.enc: lettura da GitHub non riuscita ({type(e).__name__}: {str(e)[:120]}), uso la copia locale")
     f = ROOT / "utente.enc"
     if not f.exists():
         return {}
     try:
-        t = f.read_text(encoding="utf-8")
-        return decifra(t, CHIAVE) if (CHIAVE and e_cifrato(t)) else json.loads(t)
-    except Exception:  # noqa: BLE001
-        return {}
+        u = _apri_utente(f.read_text(encoding="utf-8"))
+        log(f"  utente.enc letto dalla copia locale: {_riassunto_utente(u)}")
+        return u
+    except Exception as e:  # noqa: BLE001
+        log(f"  utente.enc: illeggibile ({type(e).__name__}, password CHIAVE_DATI giusta?)")
+        return None
+
+
+def _riassunto_utente(u: dict) -> str:
+    stelle = sum(1 for v in (u.get("fav") or {}).values() if (v.get("v") if isinstance(v, dict) else v))
+    stati = sum(1 for v in (u.get("stati") or {}).values() if isinstance(v, dict) and v.get("s"))
+    return f"{stelle} stelle, {stati} stati, {len(extra.aste_seguite(u))} aste seguite"
 
 
 def main():
@@ -1339,9 +1372,15 @@ def main():
     # --- separa attive e chiuse
     soglia = (oggi_d - dt.timedelta(days=1)).isoformat()
     tenute, chiuse = [], []
+    # regola unica di "seguita" (extra.aste_seguite): stella accesa, oppure stato Da valutare /
+    # Sopralluogo / Offerta fatta. Le stelle tolte e gli stati Vinta / Scartata non tengono più il lotto.
     utente = carica_utente()
-    seguite = set(utente.get("fav") or {}) | {k for k, v in (utente.get("stati") or {}).items()
-                                              if isinstance(v, dict) and v.get("s")}
+    if utente is None:
+        seguite = set(stato.get("seguite_ultime") or [])
+        log(f"  Aste seguite: uso l'elenco del giro precedente ({len(seguite)})")
+    else:
+        seguite = extra.aste_seguite(utente)
+        stato["seguite_ultime"] = sorted(seguite)
     for a in esistenti.values():
         if a["scadenza"] and a["scadenza"][:10] < soglia:
             chiuse.append(a)
@@ -1448,20 +1487,25 @@ def main():
                        "Al prossimo giro ti mando i lotti della tua lista; poi solo le aste nuove che rispettano i tuoi avvisi.")
 
     if not cfg.get("avvisi_in_pausa") and not primo_avvio:
-        # promemoria sulle aste che segui
-        try:
-            n = extra.promemoria(tenute, carica_utente(), stato.setdefault("promemoria", {}), adesso_dt, telegram_invia, euro, registro)
-            if n:
-                log(f"  Promemoria inviati: {n}")
-        except Exception:  # noqa: BLE001
-            traceback.print_exc()
-        # novità sulle aste che segui (prezzo, data, ribasso, chiusura)
-        try:
-            n = extra.variazioni_seguite(tenute, carica_utente(), stato.setdefault("seguite_foto", {}), telegram_invia, euro, registro)
-            if n:
-                log(f"  Aggiornamenti su aste seguite: {n}")
-        except Exception:  # noqa: BLE001
-            traceback.print_exc()
+        # utente.enc riletto ADESSO da GitHub: valgono anche le stelle messe durante questo giro
+        utente_ora = carica_utente()
+        if utente_ora is None:
+            log("  utente.enc illeggibile: promemoria e aggiornamenti sulle aste seguite rimandati al prossimo giro")
+        else:
+            # promemoria sulle aste che segui
+            try:
+                n = extra.promemoria(tenute, utente_ora, stato.setdefault("promemoria", {}), adesso_dt, telegram_invia, euro, registro)
+                if n:
+                    log(f"  Promemoria inviati: {n}")
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+            # novità sulle aste che segui (prezzo, data, ribasso, chiusura)
+            try:
+                n = extra.variazioni_seguite(tenute, utente_ora, stato.setdefault("seguite_foto", {}), telegram_invia, euro, registro)
+                if n:
+                    log(f"  Aggiornamenti su aste seguite: {n}")
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
         # riepilogo del mattino
         ora_riep = cfg.get("riepilogo_ora", 8)
         if ora_riep is not None and adesso_dt.hour == int(ora_riep) and stato.get("ultimo_riepilogo") != oggi_d.isoformat():
