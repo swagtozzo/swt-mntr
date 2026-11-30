@@ -191,18 +191,17 @@ def _nessun_registro():
 
 # ---------------------------------------------------------------- promemoria sulle aste che segui
 
-SEGUITE = {"valutare", "sopralluogo", "offerta"}
+from utente import SEGUITE  # noqa: E402  (una sola definizione, in utente.py)
 SOGLIE = (48, 24, 2)
 
 
 def promemoria(aste: list, utente: dict, inviati: dict, adesso: dt.datetime, invia, euro, registro: Registro | None = None):
     """Messaggio a 48h, 24h e 2h dalla chiusura per le aste con la stella o con stato Da valutare/Sopralluogo/Offerta."""
     stati = {k: v.get("s") for k, v in (utente.get("stati") or {}).items() if isinstance(v, dict)}
-    fav = {k for k, v in (utente.get("fav") or {}).items() if (v.get("v") if isinstance(v, dict) else v)}
     note = {k: v.get("t") for k, v in (utente.get("note") or {}).items() if isinstance(v, dict) and v.get("t")}
     per_id = {a["id"]: a for a in aste}
     n = 0
-    for id_ in set(fav) | {k for k, s in stati.items() if s in SEGUITE}:
+    for id_ in aste_seguite(utente):
         a = per_id.get(id_)
         if not a or not a.get("scadenza"):
             continue
@@ -246,9 +245,9 @@ def dati_segui(id_: str, segui: bool = True) -> str:
 
 
 def aste_seguite(utente: dict) -> set:
-    stati = {k: v.get("s") for k, v in (utente.get("stati") or {}).items() if isinstance(v, dict)}
-    fav = {k for k, v in (utente.get("fav") or {}).items() if (v.get("v") if isinstance(v, dict) else v)}
-    return fav | {k for k, s in stati.items() if s in SEGUITE}
+    """Regola unica di "seguita" (utente.py): stella accesa oppure stato Da valutare / Sopralluogo / Offerta."""
+    import utente as _ut
+    return _ut.seguite(utente or {})
 
 
 def variazioni_seguite(aste: list, utente: dict, foto: dict, invia, euro, registro: Registro | None = None) -> int:

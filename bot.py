@@ -33,6 +33,7 @@ import hashlib
 import time
 
 from cifra import cifra, decifra, e_cifrato
+import utente as U
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = ROOT / "config.yaml"
@@ -120,57 +121,71 @@ def url_dashboard() -> str:
 
 
 class Utente:
-    """utente.enc: stelle, stati e note, nello stesso formato della dashboard ({"fav": {id: {"v", "ts"}}, ...})."""
+    """utente.enc (stelle, stati, note, offerta massima, scheda) con le regole di utente.py.
+    Le modifiche di questo giro stanno in `mod` ({sezione: {id: voce}}) e vengono unite al file
+    attuale su GitHub solo al salvataggio: niente sovrascritture di quello che arriva dalla dashboard."""
 
     def __init__(self):
-        self.dati = {"fav": {}, "stati": {}, "note": {}}
-        self.cambiato = False
-        self.mie = {}            # le stelle cambiate in questo giro: {id: {"v", "ts"}}
-        t, self.sha = leggi_file(UTENTE.name)
-        if t:
-            self.dati = self._apri(t)
+        self.arch = U.da_ambiente(CHIAVE)
+        self.dati, _ = self.arch.leggi()
+        self.mod = {}
 
-    @staticmethod
-    def _apri(t):
-        return decifra(t, CHIAVE) if (CHIAVE and e_cifrato(t)) else json.loads(t)
+    @property
+    def cambiato(self) -> bool:
+        return bool(self.mod)
 
+    def _imposta(self, sez: str, id_: str, valori: dict):
+        x = U.voce(self.dati, sez, id_, valori, "bot")
+        self.dati.setdefault(sez, {})[id_] = x
+        self.mod.setdefault(sez, {})[id_] = x
+
+    def _scheda(self, id_: str):
+        a = next((a for a in dash().get("aste", []) if a["id"] == id_), None)
+        if a:
+            self._imposta("scheda", id_, {"t": (a.get("titolo") or "")[:150], "f": a.get("fonte") or "",
+                                          "u": a.get("url") or "", "sc": a.get("scadenza")})
+
+    # lettura
     def seguite(self) -> list:
-        fav = [(k, v.get("ts", 0)) for k, v in (self.dati.get("fav") or {}).items() if isinstance(v, dict) and v.get("v")]
-        return [k for k, _ in sorted(fav, key=lambda x: x[1])]
+        return U.elenco_seguite(self.dati)
 
     def segue(self, id_) -> bool:
-        v = (self.dati.get("fav") or {}).get(id_)
-        return bool(v.get("v")) if isinstance(v, dict) else bool(v)
+        return U.stella(self.dati, id_)
 
+    def stato(self, id_):
+        return U.stato(self.dati, id_)
+
+    def nota(self, id_) -> str:
+        return U.nota(self.dati, id_)
+
+    def massimo(self, id_):
+        return U.massimo(self.dati, id_)
+
+    # scrittura (sempre "imposta", mai "inverti": ripetere la stessa operazione dà lo stesso risultato)
     def segui(self, id_, on=True):
-        """Imposta (non inverte) lo stato: ripetere la stessa operazione non cambia il risultato."""
-        x = {"v": bool(on), "ts": int(time.time() * 1000)}
-        self.dati.setdefault("fav", {})[id_] = x
-        self.mie[id_] = x
-        self.cambiato = True
+        self._imposta("fav", id_, {"v": bool(on)})
+        if on:
+            self._scheda(id_)
 
-    def salva(self, tentativi: int = 6):
-        """Unisce le mie stelle a quelle attuali su GitHub (vince la più recente, come la dashboard)
-        e scrive con il controllo dello sha. Se nel frattempo qualcuno ha scritto, rilegge e riprova."""
-        if not self.cambiato:
+    def imposta_stato(self, id_, s):
+        self._imposta("stati", id_, {"s": s or None})
+        if s:
+            self._scheda(id_)
+
+    def imposta_nota(self, id_, t: str):
+        self._imposta("note", id_, {"t": (t or "").strip()[:1000]})
+
+    def imposta_max(self, id_, n):
+        self._imposta("max", id_, {"n": n})
+
+    def salva(self):
+        """Unisce e scrive con controllo dello sha (fino a 6 tentativi). Se fallisce solleva:
+        i messaggi NON vengono segnati come letti e verranno rielaborati (le operazioni sono idempotenti)."""
+        if not self.mod:
             return None
-        for i in range(tentativi):
-            if i:
-                t, self.sha = leggi_file(UTENTE.name)
-                self.dati = self._apri(t) if t else {"fav": {}, "stati": {}, "note": {}}
-            fav = self.dati.setdefault("fav", {})
-            for id_, x in self.mie.items():
-                ora = fav.get(id_)
-                if not isinstance(ora, dict) or int(ora.get("ts") or 0) <= x["ts"]:
-                    fav[id_] = x
-            testo = cifra(self.dati, CHIAVE) if CHIAVE else json.dumps(self.dati, ensure_ascii=False)
-            try:
-                scrivi_file(UTENTE.name, testo, self.sha, "Aste seguite aggiornate dal bot Telegram")
-                self.cambiato, self.mie = False, {}
-                return UTENTE.name
-            except Conflitto:
-                time.sleep(1 + i)
-        raise RuntimeError("utente.enc: troppi conflitti di scrittura")
+        self.dati = self.arch.salva(self.mod, "Aste seguite aggiornate dal bot Telegram")
+        self.mod = {}
+        return U.NOME
 
 
 _DASH = {}
@@ -185,14 +200,41 @@ def dash() -> dict:
     return _DASH["d"]
 
 
-def id_da_callback(dato: str):
-    if dato[:2] in ("s:", "u:"):
-        return dato[2:]
-    if dato[:2] in ("h:", "k:"):
-        for a in dash().get("aste", []):
-            if hashlib.sha1(a["id"].encode()).hexdigest()[:20] == dato[2:]:
-                return a["id"]
+def _codice_id(id_: str) -> str:
+    return hashlib.sha1(id_.encode()).hexdigest()[:20]
+
+
+def dato_cb(corto: str, lungo: str, id_: str) -> str:
+    """callback_data entro i 64 byte di Telegram: "<corto><id>" oppure "<lungo><sha1 20 caratteri>"."""
+    d = corto + id_
+    return d if len(d.encode()) <= 64 else lungo + _codice_id(id_)
+
+
+def id_da_codice(cod: str):
+    for a in dash().get("aste", []):
+        if _codice_id(a["id"]) == cod:
+            return a["id"]
     return None
+
+
+def leggi_callback(dato: str):
+    """(azione, id, valore). Azioni: "segui" (True/False), "stato" (codice), "menu", "indietro"."""
+    if dato[:2] in ("s:", "u:"):
+        return "segui", dato[2:], dato[0] == "s"
+    if dato[:2] in ("h:", "k:"):
+        return "segui", id_da_codice(dato[2:]), dato[0] == "h"
+    m = re.match(r"^([tT]):([vsowx0]):(.+)$", dato)
+    if m:
+        return "stato", (m.group(3) if m.group(1) == "t" else id_da_codice(m.group(3))), U.CODICI[m.group(2)]
+    m = re.match(r"^([mMbB]):(.+)$", dato)
+    if m:
+        piccolo = m.group(1).islower()
+        return ("menu" if m.group(1) in "mM" else "indietro"), (m.group(2) if piccolo else id_da_codice(m.group(2))), None
+    return None, None, None
+
+
+def id_da_callback(dato: str):
+    return leggi_callback(dato)[1]
 
 
 def intento_callback(dato: str, msg: dict):
@@ -236,28 +278,55 @@ def id_da_testo(arg: str):
     return None
 
 
-def titolo_asta(id_: str) -> str:
+def titolo_asta(id_: str, ut: "Utente" = None) -> str:
     a = next((a for a in dash().get("aste", []) if a["id"] == id_), None)
-    if not a:
+    sch = ((ut.dati.get("scheda") or {}).get(id_) or {}) if ut else {}
+    if not a and not sch.get("t"):
         return id_
-    t = re.sub(r"\s+", " ", a.get("titolo") or id_)
+    t = re.sub(r"\s+", " ", (a or {}).get("titolo") or sch.get("t") or id_)
     return t[:80] + ("…" if len(t) > 80 else "")
 
 
-def tastiera_segui(msg: dict, id_: str, on: bool) -> str:
-    """Stessi pulsanti dell'avviso; il pulsante "Segui" cambia etichetta e AZIONE (resta al suo posto):
-    "★ Seguita" porta il comando "non seguire più", "☆ Segui" il comando "segui"."""
-    from extra import dati_segui
-    righe = copy.deepcopy(((msg.get("reply_markup") or {}).get("inline_keyboard")) or [[]])
-    testo, dato = ("★ Seguita", dati_segui(id_, False)) if on else ("☆ Segui", dati_segui(id_, True))
-    trovato = False
-    for r in righe:
-        for b in r:
-            if b.get("callback_data"):
-                b["text"], b["callback_data"], trovato = testo, dato, True
-    if not trovato:
-        righe[-1].append({"text": testo, "callback_data": dato})
+def tastiera(msg: dict, id_: str, segue: bool, stato, menu: bool = False) -> str:
+    """Tastiera di un messaggio con un lotto: restano i pulsanti-link dell'avviso, poi i nostri.
+    Compatta: [☆ Segui / ★ Seguita] [📋 Stato]. Menu: i 5 stati (✓ su quello attuale), Togli, Indietro.
+    Ogni pulsante dice cosa FARE (segui / non seguire / stato X), mai "inverti"."""
+    righe = []
+    for r in ((msg.get("reply_markup") or {}).get("inline_keyboard")) or []:
+        tieni = [copy.deepcopy(b) for b in r if not b.get("callback_data")]
+        if tieni:
+            righe.append(tieni)
+    if menu:
+        def b(cod):
+            st = U.CODICI[cod]
+            nome = U.STATI[st]
+            return {"text": ("✓ " if st == stato else "") + nome, "callback_data": dato_cb(f"t:{cod}:", f"T:{cod}:", id_)}
+        righe += [[b("v"), b("s"), b("o")], [b("w"), b("x"),
+                   {"text": "Togli stato", "callback_data": dato_cb("t:0:", "T:0:", id_)}],
+                  [{"text": "↩ Indietro", "callback_data": dato_cb("b:", "B:", id_)}]]
+    else:
+        segui = ({"text": "★ Seguita", "callback_data": dato_cb("u:", "k:", id_)} if segue
+                 else {"text": "☆ Segui", "callback_data": dato_cb("s:", "h:", id_)})
+        etichetta = "📋 " + (U.STATI.get(stato) or "Stato")
+        righe.append([segui, {"text": etichetta, "callback_data": dato_cb("m:", "M:", id_)}])
     return json.dumps({"inline_keyboard": righe})
+
+
+def tastiera_segui(msg: dict, id_: str, on: bool) -> str:
+    """Compatibilità: tastiera compatta con la stella indicata."""
+    return tastiera(msg, id_, on, None)
+
+
+def bersaglio(msg: dict, arg: str, ut: "Utente"):
+    """L'asta di un comando: in risposta a un avviso, oppure "N" (numero di /seguite) o numero PVP / ID
+    all'inizio dell'argomento. Torna (id, resto dell'argomento)."""
+    if msg.get("reply_to_message"):
+        return id_da_messaggio(msg["reply_to_message"]), arg
+    primo, _, resto = (arg or "").strip().partition(" ")
+    if primo.isdigit() and 1 <= int(primo) <= len(ut.seguite()) and len(primo) <= 3:
+        return ut.seguite()[int(primo) - 1], resto.strip()
+    id_ = id_da_testo(primo)
+    return (id_, resto.strip()) if id_ else (None, arg)
 
 
 CATEGORIE = ["auto_moto", "immobili", "macchinari", "orologi_gioielli", "collezionismo", "tech", "moda_lusso", "sport_outdoor", "nautica", "arte"]
@@ -266,8 +335,12 @@ COMANDI = [
     ("seguite", "Le aste che segui"),
     ("segui", "Segui un'asta: rispondi a un avviso con /segui"),
     ("smetti", "Smetti di seguire: /smetti 2 (o rispondi a un avviso)"),
+    ("stato", "Stato di lavoro: rispondi a un avviso con /stato (senza risposta: come /info)"),
+    ("nota", "Nota su un'asta: rispondi a un avviso con /nota testo (o /nota 2 testo)"),
+    ("max", "Offerta massima: rispondi a un avviso con /max 12000 (0 = togli)"),
+    ("conferme", "Conferme su Telegram per stelle e stati messi dalla dashboard: /conferme on|off"),
     ("aiuto", "Elenco dei comandi"),
-    ("stato", "Ultimo controllo, fonti e impostazioni principali"),
+    ("info", "Ultimo controllo, fonti e impostazioni principali"),
     ("cerca", "Cerca tra le aste attive: /cerca rolex"),
     ("lista", "La tua lista desideri"),
     ("aggiungi", "Nuova voce: /aggiungi Nome | parole | prezzo | regioni"),
@@ -413,24 +486,31 @@ def esegui(cmd, arg, imp: Impostazioni, flag: dict, ut: "Utente" = None, msg: di
 
     if cmd in ("segui", "smetti"):
         on = cmd == "segui"
-        id_ = None
         if msg.get("reply_to_message"):
             id_ = id_da_messaggio(msg["reply_to_message"])
             if not id_:
                 return "Non riesco a capire di quale asta si tratta (forse è già chiusa e non è più in dashboard)."
-        elif cmd == "smetti" and (arg or "").strip().isdigit() and 1 <= int(arg) <= len(ut.seguite()):
-            id_ = ut.seguite()[int(arg) - 1]
         else:
-            id_ = id_da_testo(arg)
+            id_, _ = bersaglio(msg, arg, ut)
         if not id_:
             return ("Rispondi (tieni premuto › Rispondi) a un avviso e scrivi /" + cmd + ".\n"
                     "Oppure: /segui 4654625 (numero PVP) · /smetti 2 (numero di /seguite).\n"
-                    "Sugli avvisi nuovi c'è anche il pulsante ☆ Segui.")
-        if on and ut.segue(id_):
-            return f"La segui già: {e(titolo_asta(id_))}"
-        ut.segui(id_, on)
-        return (f"⭐ Ora segui: <b>{e(titolo_asta(id_))}</b>\nTi avviso se cambiano prezzo o data, e a 48 h, 24 h e 2 h dalla chiusura."
-                if on else f"Non segui più: {e(titolo_asta(id_))}")
+                    "Sotto gli avvisi c'è anche il pulsante ☆ Segui.")
+        titolo = e(titolo_asta(id_, ut))
+        if on:
+            if ut.segue(id_):
+                return f"La segui già: {titolo}"
+            ut.segui(id_, True)
+            return (f"⭐ Ora segui: <b>{titolo}</b>\nTi avviso se cambiano prezzo o data, e a 48 h, 24 h e 2 h dalla chiusura.")
+        st = ut.stato(id_)
+        if not U.seguita(ut.dati, id_):
+            return f"Non la seguivi già: {titolo}"
+        ut.segui(id_, False)
+        extra_txt = ""
+        if st in U.SEGUITE:         # con la regola unica lo stato la terrebbe "seguita": lo tolgo
+            ut.imposta_stato(id_, None)
+            extra_txt = f" (tolto anche lo stato «{U.STATI[st]}»)"
+        return f"Non segui più: {titolo}{extra_txt}"
 
     if cmd == "seguite":
         ids = ut.seguite()
@@ -440,21 +520,92 @@ def esegui(cmd, arg, imp: Impostazioni, flag: dict, ut: "Utente" = None, msg: di
         out = [f"⭐ <b>Aste che segui</b> ({len(ids)})"]
         for i, id_ in enumerate(ids, 1):
             a = per_id.get(id_)
+            sch = (ut.dati.get("scheda") or {}).get(id_) or {}
+            st, nt, mx = ut.stato(id_), ut.nota(id_), ut.massimo(id_)
+            dettagli = []
+            if st:
+                dettagli.append("📋 " + U.STATI.get(st, st))
+            if mx:
+                dettagli.append("max " + euro(mx))
             if not a:
-                out.append(f"\n{i}. <i>{e(id_)}</i> – chiusa o non più in dashboard")
-                continue
-            g = next((p for p in a.get("portali") or [] if p.get("tipo") == "V"), None)
-            prezzo = euro(a["prezzo_base"]) if a.get("prezzo_base") else "prezzo nella scheda"
-            out.append(f"\n{i}. <a href=\"{e((g or {}).get('url') or a['url'])}\">{e(titolo_asta(id_))}</a>\n"
-                       f"   {e(prezzo)} · chiude {e((a.get('scadenza') or '?').replace('T', ' '))}")
-        out.append("\nPer toglierne una: /smetti numero")
+                link = sch.get("u")
+                nome = e(titolo_asta(id_, ut))
+                out.append(f"\n{i}. " + (f"<a href=\"{e(link)}\">{nome}</a>" if link else f"<i>{nome}</i>") + " – chiusa o non più in dashboard")
+            else:
+                g = next((p for p in a.get("portali") or [] if p.get("tipo") == "V"), None)
+                prezzo = euro(a["prezzo_base"]) if a.get("prezzo_base") else "prezzo nella scheda"
+                out.append(f"\n{i}. <a href=\"{e((g or {}).get('url') or a['url'])}\">{e(titolo_asta(id_, ut))}</a>\n"
+                           f"   {e(prezzo)} · chiude {e((a.get('scadenza') or '?').replace('T', ' '))}")
+            if dettagli:
+                out.append("   " + e(" · ".join(dettagli)))
+            if nt:
+                out.append("   📝 " + e(nt[:120] + ("…" if len(nt) > 120 else "")))
+        out.append("\nPer toglierne una: /smetti numero · stato, nota, massimo: rispondi a un avviso con /stato, /nota, /max")
         return "\n".join(out)
+
+    if cmd == "stato" and (msg.get("reply_to_message") or (arg and bersaglio(msg, arg, ut)[0])):
+        id_, resto = bersaglio(msg, arg, ut)
+        if not id_:
+            return "Non riesco a capire di quale asta si tratta (forse è già chiusa e non è più in dashboard)."
+        voluto = (resto or "").strip().lower()
+        if voluto:
+            scelto = next((k for k, v in U.STATI.items() if v.lower().startswith(voluto) or k.startswith(voluto)), None)
+            if voluto in ("togli", "nessuno", "0", "-"):
+                ut.imposta_stato(id_, None)
+                return f"Stato tolto: {e(titolo_asta(id_, ut))}"
+            if not scelto:
+                return "Stati possibili: " + ", ".join(U.STATI.values()) + " (oppure «togli»)."
+            ut.imposta_stato(id_, scelto)
+            return f"📋 <b>{e(U.STATI[scelto])}</b>: {e(titolo_asta(id_, ut))}"
+        attuale = ut.stato(id_)
+        tg("sendMessage", chat_id=CHAT, parse_mode="HTML", disable_web_page_preview="true",
+           text=f"📋 <b>{e(titolo_asta(id_, ut))}</b>\nStato attuale: {e(U.STATI.get(attuale, 'nessuno'))}",
+           reply_markup=tastiera({}, id_, ut.segue(id_), attuale, menu=True))
+        return ""
+
+    if cmd == "nota":
+        id_, testo = bersaglio(msg, arg, ut)
+        if not id_:
+            return "Rispondi a un avviso con /nota testo, oppure /nota 2 testo (numero di /seguite)."
+        if not testo:
+            attuale = ut.nota(id_)
+            return (f"📝 Nota su {e(titolo_asta(id_, ut))}:\n{e(attuale)}\n\nPer cambiarla: /nota nuovo testo · per toglierla: /nota -"
+                    if attuale else "Nessuna nota. Scrivi /nota seguito dal testo.")
+        if testo.strip() in ("-", "togli", "cancella"):
+            ut.imposta_nota(id_, "")
+            return f"Nota tolta: {e(titolo_asta(id_, ut))}"
+        ut.imposta_nota(id_, testo)
+        return f"📝 Nota salvata su <b>{e(titolo_asta(id_, ut))}</b> (la vedi anche in dashboard e nei promemoria)."
+
+    if cmd == "max":
+        id_, testo = bersaglio(msg, arg, ut)
+        if not id_:
+            return "Rispondi a un avviso con /max 12000, oppure /max 2 12000 (numero di /seguite). /max 0 lo toglie."
+        if not testo:
+            mx = ut.massimo(id_)
+            return f"Offerta massima su {e(titolo_asta(id_, ut))}: {e(euro(mx)) if mx else 'non impostata'}"
+        try:
+            n = int(float(re.sub(r"[^\d.,]", "", testo).replace(".", "").replace(",", ".")))
+        except ValueError:
+            return "Scrivi un numero, per esempio /max 12000 (0 = togli)."
+        ut.imposta_max(id_, n or None)
+        return (f"💶 Offerta massima {e(euro(n))} su <b>{e(titolo_asta(id_, ut))}</b>" if n
+                else f"Offerta massima tolta: {e(titolo_asta(id_, ut))}")
+
+    if cmd == "conferme":
+        v = (arg or "").strip().lower()
+        if v not in ("on", "off", "si", "sì", "no"):
+            ora = imp.get("conferme_dashboard")
+            return ("Conferme dalla dashboard: " + ("<b>attive</b>" if ora is not False else "<b>spente</b>") +
+                    "\nScrivi /conferme on oppure /conferme off.")
+        imp.set("conferme_dashboard", v in ("on", "si", "sì"))
+        return "Conferme dalla dashboard " + ("attivate." if v in ("on", "si", "sì") else "spente.")
 
     if cmd in ("start", "aiuto", "help"):
         return "<b>Comandi del monitor aste</b>\n" + "\n".join(f"/{c} – {e(d)}" for c, d in COMANDI) + \
                "\n\nLe modifiche valgono dal prossimo controllo dei portali (o subito con /aggiorna)."
 
-    if cmd == "stato":
+    if cmd in ("stato", "info"):
         righe = []
         try:
             d = dati_dashboard() if DATI_URL else {}
@@ -668,23 +819,35 @@ def elabora(upd: list, flag: dict):
     global CHAT
     imp = Impostazioni()
     ut = Utente()
-    pulsanti = []       # (callback, chat, msg, id_, on): la risposta definitiva parte dopo il salvataggio
+    pulsanti = []       # (callback, chat, msg, id_, testo): la risposta definitiva parte dopo il salvataggio
     for u in upd:
         cb = u.get("callback_query")
         if cb:
-            # pulsante "☆ Segui" / "★ Seguita" sotto un avviso
+            # pulsanti sotto un avviso: ☆ Segui / ★ Seguita, 📋 Stato (menu), stati, Indietro
             msg = cb.get("message") or {}
             chat = str((msg.get("chat") or {}).get("id") or (cb.get("from") or {}).get("id"))
             if chat not in CHATS:
                 continue
             dato = cb.get("data") or ""
-            id_ = id_da_callback(dato)
+            azione, id_, valore = leggi_callback(dato)
             if not id_:
                 tg("answerCallbackQuery", callback_query_id=cb["id"], text="Asta non trovata (forse è già chiusa).")
                 continue
-            on = intento_callback(dato, msg)
-            ut.segui(id_, on)
-            pulsanti.append((cb, chat, msg, id_, on))
+            if azione in ("menu", "indietro"):
+                # solo la tastiera cambia: nessun dato da salvare, risposta subito
+                tg("answerCallbackQuery", callback_query_id=cb["id"])
+                if msg.get("message_id"):
+                    tg("editMessageReplyMarkup", chat_id=chat, message_id=msg["message_id"],
+                       reply_markup=tastiera(msg, id_, ut.segue(id_), ut.stato(id_), menu=azione == "menu"))
+                continue
+            if azione == "segui":
+                on = intento_callback(dato, msg) if dato[:2] in ("s:", "h:") else bool(valore)
+                ut.segui(id_, on)
+                testo = "⭐ La segui" if on else "Non la segui più"
+            else:                                   # stato (valore = nome dello stato o None)
+                ut.imposta_stato(id_, valore)
+                testo = ("📋 " + U.STATI[valore]) if valore else "Stato tolto"
+            pulsanti.append((cb, chat, msg, id_, testo))
             continue
         msg = u.get("message") or {}
         mittente = str((msg.get("chat") or {}).get("id"))
@@ -695,6 +858,8 @@ def elabora(upd: list, flag: dict):
         m = re.match(r"^/([A-Za-zàèéìòù_]+)(?:@\w+)?\s*(.*)$", testo, re.S)
         if not m and msg.get("reply_to_message") and testo.lower() in ("segui", "smetti", "⭐", "★"):
             m = re.match(r"(\w+)()", "smetti" if testo.lower() == "smetti" else "segui")
+        if not m and msg.get("reply_to_message") and re.match(r"^nota\s*:", testo, re.I):
+            m = re.match(r"^(nota)\s*:\s*(.*)$", testo, re.I | re.S)
         if not m:
             rispondi("Usa i comandi: scrivi /aiuto per l'elenco.")
             continue
@@ -723,10 +888,12 @@ def elabora(upd: list, flag: dict):
                  "la tua ultima modifica non è stata salvata. Ripeti il comando.")
     ut.salva()          # se fallisce solleva: i messaggi NON vengono segnati come letti e verranno rielaborati
 
-    for cb, chat, msg, id_, on in pulsanti:
-        tg("answerCallbackQuery", callback_query_id=cb["id"], text="⭐ La segui" if on else "Non la segui più")
+    for cb, chat, msg, id_, testo in pulsanti:
+        tg("answerCallbackQuery", callback_query_id=cb["id"], text=testo)
         if msg.get("message_id"):
-            tg("editMessageReplyMarkup", chat_id=chat, message_id=msg["message_id"], reply_markup=tastiera_segui(msg, id_, on))
+            # tastiera compatta con i valori DOPO il salvataggio (quelli finali, anche se la dashboard ha scritto)
+            tg("editMessageReplyMarkup", chat_id=chat, message_id=msg["message_id"],
+               reply_markup=tastiera(msg, id_, ut.segue(id_), ut.stato(id_)))
 
 
 def leggi_aggiornamenti(offset=None, attesa=0) -> list:
