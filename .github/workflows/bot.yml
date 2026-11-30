@@ -2,13 +2,17 @@ name: Comandi Telegram
 
 on:
   schedule:
-    - cron: "*/5 * * * *"     # legge i comandi ogni 5 minuti
-  workflow_dispatch: {}
+    - cron: "*/15 * * * *"    # rete di sicurezza: di solito il bot viene avviato subito dal Worker (worker/)
+  workflow_dispatch: {}       # avvio immediato dal Cloudflare Worker quando arriva un messaggio o un tocco
+  repository_dispatch:
+    types: [telegram]
 
 permissions:
-  contents: write     # per salvare le impostazioni cambiate col bot
+  contents: write     # utente.enc / privato.enc via API Contents (con controllo sha, niente git push)
   actions: write      # per rilanciare il monitor dopo una modifica
 
+# Un solo bot alla volta. Se ne arriva un altro mentre questo gira, aspetta in coda:
+# non si perde nulla perché la coda vera è quella di Telegram (getUpdates).
 concurrency:
   group: bot-telegram
   cancel-in-progress: false
@@ -16,7 +20,7 @@ concurrency:
 jobs:
   comandi:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
 
@@ -26,50 +30,35 @@ jobs:
 
       - run: pip install --quiet requests PyYAML cryptography
 
+      # dati delle aste (per titoli, /cerca, /stato) presi dallo stato appena salvato dal monitor
+      - name: Recupera i dati del monitor
+        run: |
+          git fetch --quiet --depth=1 origin stato 2>/dev/null && git show FETCH_HEAD:aste.enc > "$RUNNER_TEMP/aste.enc" || true
+
       - name: Leggi ed esegui i comandi
-        id: bot
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           CHIAVE_DATI: ${{ secrets.CHIAVE_DATI }}
+          GH_TOKEN: ${{ github.token }}
+          # resta in ascolto 4 minuti dopo il primo giro: i tocchi successivi hanno risposta in 1-2 s
+          BOT_FINESTRA: "240"
         run: |
           export DATI_URL="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/data"
+          export DATI_LOCALE="$RUNNER_TEMP/aste.enc"
           python bot.py
 
-      - name: Salva le impostazioni
-        if: steps.bot.outputs.modificato == 'true'
-        run: |
-          git config user.name "monitor-aste-bot"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add ${{ steps.bot.outputs.file }}
-          git commit -m "Impostazioni o aste seguite aggiornate dal bot Telegram"
-          git pull --rebase --quiet
-          git push
-
-      - name: Segna i messaggi come letti
-        if: steps.bot.outputs.conferma != ''
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-        run: curl -s -o /dev/null "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getUpdates?offset=${{ steps.bot.outputs.conferma }}&timeout=0"
-
-      - name: Rilancia il monitor
-        if: steps.bot.outputs.aggiorna == 'true'
+      # GitHub spegne i controlli programmati dopo 60 giorni senza attività nel repository:
+      # una volta al mese salvo un file minuscolo per tenerlo sveglio (via API: nessun conflitto git).
+      - name: Mantieni attivo il repository
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run monitor.yml --ref "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}"
-
-      # GitHub spegne i controlli programmati dopo 60 giorni senza attività nel repository:
-      # una volta al mese salvo un file minuscolo per tenerlo sveglio.
-      - name: Mantieni attivo il repository
         run: |
-          ULTIMO=$(git log -1 --format=%ct)
-          ADESSO=$(date +%s)
-          if [ $(( (ADESSO - ULTIMO) / 86400 )) -ge 30 ]; then
-            date -u +%Y-%m-%dT%H:%MZ > .attivo
-            git config user.name "monitor-aste-bot"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add .attivo
-            git commit -m "Mantieni attivo il monitor"
-            git pull --rebase --quiet
-            git push
+          ULTIMO=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_REF_NAME}" --jq '.commit.committer.date')
+          GIORNI=$(( ( $(date +%s) - $(date -d "$ULTIMO" +%s) ) / 86400 ))
+          if [ "$GIORNI" -ge 30 ]; then
+            SHA=$(gh api "repos/${GITHUB_REPOSITORY}/contents/.attivo?ref=${GITHUB_REF_NAME}" --jq .sha 2>/dev/null || true)
+            gh api -X PUT "repos/${GITHUB_REPOSITORY}/contents/.attivo" \
+              -f message="Mantieni attivo il monitor" -f branch="${GITHUB_REF_NAME}" \
+              -f content="$(date -u +%Y-%m-%dT%H:%MZ | base64)" ${SHA:+-f sha="$SHA"}
           fi

@@ -9,7 +9,7 @@ on:
     paths: ["config.yaml", "privato.enc", "preferenze.json", "docs/index.html", "monitor.py", "extra.py", "gobid/gobid.json"]
 
 permissions:
-  contents: read
+  contents: write     # SOLO per il ramo "stato" (lo stato del monitor); su main il monitor non scrive mai
   pages: write
   id-token: write
 
@@ -23,7 +23,7 @@ jobs:
     timeout-minutes: 45
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy2.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -34,25 +34,81 @@ jobs:
 
       - run: pip install -r requirements.txt
 
-      - name: Recupera i dati del giro precedente
+      # Lo stato (aste.enc + archivio.enc, con il registro delle notifiche già inviate) vive nel ramo
+      # "stato" del repository, NON più solo su GitHub Pages: se il deploy di Pages fallisce
+      # (succede: "No artifacts named github-pages were found") lo stato è comunque salvo
+      # e il giro dopo non rimanda le stesse notifiche.
+      - name: Recupera lo stato del giro precedente
         run: |
           mkdir -p docs/data
-          BASE="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/data"
-          for f in aste.enc aste.json archivio.enc archivio.json; do
-            curl -fsSL "$BASE/$f" -o "docs/data/$f" || rm -f "docs/data/$f"
-          done
+          if git fetch --quiet --depth=1 origin stato 2>/dev/null; then
+            for f in aste.enc archivio.enc; do
+              git show "FETCH_HEAD:$f" > "docs/data/$f" 2>/dev/null || rm -f "docs/data/$f"
+            done
+            echo "Stato letto dal ramo 'stato' ($(git log -1 --format=%s FETCH_HEAD))"
+          else
+            # prima volta dopo l'aggiornamento: il ramo non esiste ancora, si parte da Pages
+            BASE="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/data"
+            for f in aste.enc aste.json archivio.enc archivio.json; do
+              curl -fsSL -H "Cache-Control: no-cache" "$BASE/$f?t=$(date +%s)" -o "docs/data/$f" || rm -f "docs/data/$f"
+            done
+            echo "Ramo 'stato' assente: stato letto da GitHub Pages"
+          fi
+          rm -f docs/data/.stato_scritto
           ls -la docs/data
 
       - name: Controlla i portali
+        id: monitor
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           CHIAVE_DATI: ${{ secrets.CHIAVE_DATI }}
         run: python monitor.py
 
+      # Gira anche se monitor.py è uscito con errore: se ha scritto lo stato (checkpoint dopo
+      # gli invii Telegram) quello stato DEVE essere salvato, altrimenti le notifiche ripartono.
+      # Un solo commit, sempre sostituito (force-push): il ramo non cresce nel tempo.
+      # Solo questo workflow scrive sul ramo "stato" ed è serializzato dal gruppo di concurrency:
+      # nessun conflitto possibile con bot.yml (che scrive solo su main, via API con controllo sha).
+      - name: Salva lo stato nel ramo "stato"
+        if: always() && steps.monitor.outcome != 'skipped'
+        run: |
+          if [ ! -f docs/data/.stato_scritto ]; then
+            echo "monitor.py non ha scritto lo stato: niente da salvare"; exit 0
+          fi
+          TMP=$(mktemp -d)
+          cp docs/data/aste.* docs/data/archivio.* "$TMP"/ 2>/dev/null || true
+          cd "$TMP"
+          git init --quiet
+          git checkout --quiet --orphan stato
+          git config user.name "monitor-aste-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit --quiet -m "Stato del monitor · run ${GITHUB_RUN_ID} · $(cat "$GITHUB_WORKSPACE/docs/data/.stato_scritto")"
+          REMOTO="https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git"
+          for i in 1 2 3 4 5; do
+            git push --quiet --force "$REMOTO" stato && { echo "Stato salvato"; exit 0; }
+            echo "Push dello stato fallito (tentativo $i), riprovo…"; sleep $((i * 5))
+          done
+          echo "::error::Impossibile salvare lo stato: al prossimo giro alcune notifiche potrebbero ripetersi"
+          exit 1
+
+      - name: Pulisci i file di servizio
+        if: always()
+        run: rm -f docs/data/.stato_scritto
+
+      # Il deploy di Pages ora serve solo alla dashboard. Se fallisce per il noto problema
+      # transitorio dell'artefatto "non trovato", si riprova una volta dopo un'attesa.
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
           path: docs
       - id: deploy
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - name: Attendi prima di riprovare il deploy
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 30
+      - id: deploy2
+        if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v4

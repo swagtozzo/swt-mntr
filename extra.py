@@ -6,6 +6,7 @@ allarmi sulle fonti, riepilogo del mattino, lettura dei bandi PDF del Demanio.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import html
 import io
 import math
@@ -148,13 +149,53 @@ def segna_deserte(archivio: list, aste_attive: list, chiave_fn):
             x["e"] = "deserta"
 
 
+# ---------------------------------------------------------------- registro delle notifiche (una volta sola)
+
+class Registro:
+    """Ricorda quali notifiche sono già partite, con una chiave stabile per evento
+    (es. "chiusa:<id>:<scadenza>"). Sta nello stato del monitor e viene salvato a ogni giro:
+    se un giro rilegge uno stato vecchio, l'evento già inviato non riparte.
+    Le chiavi più vecchie di `giorni` vengono tolte."""
+
+    def __init__(self, dati: dict | None, giorni: int = 90):
+        self.dati = dati if isinstance(dati, dict) else {}
+        self.oggi = dt.date.today().isoformat()
+        limite = (dt.date.today() - dt.timedelta(days=giorni)).isoformat()
+        for k in [k for k, v in self.dati.items() if not isinstance(v, str) or v < limite]:
+            del self.dati[k]
+
+    @staticmethod
+    def chiave(*parti) -> str:
+        grezza = ":".join(str(p) for p in parti)
+        return grezza if len(grezza) <= 120 else grezza[:60] + "#" + hashlib.sha1(grezza.encode()).hexdigest()[:16]
+
+    def gia(self, chiave: str) -> bool:
+        return chiave in self.dati
+
+    def segna(self, chiave: str):
+        self.dati[chiave] = self.oggi
+
+    def invia(self, chiave: str, invia, testo: str) -> bool:
+        """Manda `testo` solo se `chiave` non è mai partita. True solo se l'ha mandato adesso."""
+        if self.gia(chiave):
+            return False
+        if invia(testo):
+            self.segna(chiave)
+            return True
+        return False
+
+
+def _nessun_registro():
+    return Registro({})
+
+
 # ---------------------------------------------------------------- promemoria sulle aste che segui
 
 SEGUITE = {"valutare", "sopralluogo", "offerta"}
 SOGLIE = (48, 24, 2)
 
 
-def promemoria(aste: list, utente: dict, inviati: dict, adesso: dt.datetime, invia, euro):
+def promemoria(aste: list, utente: dict, inviati: dict, adesso: dt.datetime, invia, euro, registro: Registro | None = None):
     """Messaggio a 48h, 24h e 2h dalla chiusura per le aste con la stella o con stato Da valutare/Sopralluogo/Offerta."""
     stati = {k: v.get("s") for k, v in (utente.get("stati") or {}).items() if isinstance(v, dict)}
     fav = {k for k, v in (utente.get("fav") or {}).items() if (v.get("v") if isinstance(v, dict) else v)}
@@ -187,7 +228,8 @@ def promemoria(aste: list, utente: dict, inviati: dict, adesso: dt.datetime, inv
         if note.get(id_):
             righe.append("Nota: " + html.escape(note[id_][:300]))
         righe.append(f"<a href=\"{html.escape((g or {}).get('url') or a['url'])}\">Apri l'asta</a>")
-        if invia("\n".join(righe)):
+        soglia = min(dovute)
+        if (registro or _nessun_registro()).invia(Registro.chiave("promemoria", id_, a["scadenza"], soglia), invia, "\n".join(righe)):
             n += 1
     for k in list(inviati):
         if k not in per_id:
@@ -195,10 +237,12 @@ def promemoria(aste: list, utente: dict, inviati: dict, adesso: dt.datetime, inv
     return n
 
 
-def dati_segui(id_: str) -> str:
-    """callback_data del pulsante "Segui" (Telegram accetta al massimo 64 byte)."""
-    import hashlib
-    return "s:" + id_ if len(("s:" + id_).encode()) <= 64 else "h:" + hashlib.sha1(id_.encode()).hexdigest()[:20]
+def dati_segui(id_: str, segui: bool = True) -> str:
+    """callback_data del pulsante (Telegram accetta al massimo 64 byte).
+    Il dato dice cosa FARE, non "inverti": "s:"/"h:" = segui, "u:"/"k:" = non seguire più.
+    Così un tocco rielaborato due volte dà sempre lo stesso risultato."""
+    pre, pre_h = ("s:", "h:") if segui else ("u:", "k:")
+    return pre + id_ if len((pre + id_).encode()) <= 64 else pre_h + hashlib.sha1(id_.encode()).hexdigest()[:20]
 
 
 def aste_seguite(utente: dict) -> set:
@@ -207,10 +251,11 @@ def aste_seguite(utente: dict) -> set:
     return fav | {k for k, s in stati.items() if s in SEGUITE}
 
 
-def variazioni_seguite(aste: list, utente: dict, foto: dict, invia, euro) -> int:
+def variazioni_seguite(aste: list, utente: dict, foto: dict, invia, euro, registro: Registro | None = None) -> int:
     """Avvisa quando su un'asta che segui cambia qualcosa: prezzo, offerta minima, ribasso, data,
     oppure quando sparisce dalle aste aperte. `foto` (nello stato) ricorda com'era al giro prima."""
     seguite = aste_seguite(utente)
+    registro = registro or _nessun_registro()
     per_id = {a["id"]: a for a in aste}
     campi = (("prezzo_base", "Prezzo base", euro), ("offerta_minima", "Offerta minima", euro),
              ("ribasso_pct", "Ribasso", lambda v: f"{v}%"), ("scadenza", "Chiusura", lambda v: (v or "—").replace("T", " ore ")))
@@ -230,7 +275,8 @@ def variazioni_seguite(aste: list, utente: dict, foto: dict, invia, euro) -> int
                          "Potrebbe essere stata sospesa, rinviata o ritirata: controlla la scheda.")
                 if prima.get("u"):
                     testo += f"\n<a href=\"{html.escape(prima['u'])}\">Apri la scheda</a>"
-                if invia(testo):
+                # chiave per asta + data di chiusura: la stessa chiusura non viene mai annunciata due volte
+                if registro.invia(Registro.chiave("chiusa" if chiusa else "sparita", id_, fine), invia, testo):
                     n += 1
                 foto.pop(id_, None)
             continue
@@ -243,7 +289,8 @@ def variazioni_seguite(aste: list, utente: dict, foto: dict, invia, euro) -> int
                 g = next((p for p in a.get("portali") or [] if p.get("tipo") == "V"), None)
                 righe = ["🔁 <b>Novità su un'asta che segui</b>", f"<b>{html.escape(a['titolo'][:150])}</b>", *diff,
                          f"<a href=\"{html.escape((g or {}).get('url') or a['url'])}\">Apri l'asta</a>"]
-                if invia("\n".join(righe)):
+                firma = hashlib.sha1(repr([(k, prima.get(k), ora[k]) for k, _, _ in campi]).encode()).hexdigest()[:16]
+                if registro.invia(Registro.chiave("variazione", id_, firma), invia, "\n".join(righe)):
                     n += 1
         foto[id_] = ora
     return n

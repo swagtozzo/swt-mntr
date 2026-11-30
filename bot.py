@@ -2,14 +2,17 @@
 """
 Monitor Aste — comandi Telegram.
 
-Gira su GitHub Actions ogni 5 minuti: legge i messaggi arrivati al bot dalla TUA chat
-(TELEGRAM_CHAT_ID), esegue i comandi, salva le modifiche in preferenze.json
-(che il monitor applica sopra config.yaml) e risponde.
+Gira su GitHub Actions: dallo schedule (rete di sicurezza) e, appena arriva un messaggio o si
+preme un pulsante, avviato subito dal Cloudflare Worker in worker/ (workflow_dispatch).
+Legge i messaggi arrivati al bot dalle chat autorizzate (TELEGRAM_CHAT_ID), esegue i comandi,
+salva le modifiche e risponde. Poi resta "in ascolto" per BOT_FINESTRA secondi (long polling):
+i tocchi successivi ricevono risposta in 1-2 secondi.
 
-Scrive in $GITHUB_OUTPUT:
-  modificato=true|false   -> preferenze.json cambiato, va fatto il commit
-  aggiorna=true|false     -> rilanciare subito il monitor
-  conferma=<offset>       -> da confermare a Telegram dopo il commit
+Salvataggio: utente.enc e privato.enc vengono scritti con l'API Contents di GitHub, con il
+controllo dello sha (come fa la dashboard). Niente git commit/pull/push: se il file è cambiato
+nel frattempo, si rilegge, si uniscono le modifiche e si riprova. Solo DOPO il salvataggio
+riuscito i messaggi vengono segnati come letti su Telegram: se qualcosa va storto vengono
+rielaborati, e l'elaborazione è idempotente (il pulsante dice "segui" o "non seguire", non "inverti").
 """
 from __future__ import annotations
 
@@ -25,6 +28,7 @@ from pathlib import Path
 import requests
 import yaml
 
+import base64
 import hashlib
 import time
 
@@ -43,10 +47,67 @@ CHATS = [c.strip() for c in str(os.environ.get("TELEGRAM_CHAT_ID", "")).replace(
 CHAT = CHATS[0] if CHATS else ""  # chat a cui rispondere (cambia per ogni messaggio letto)
 API = f"https://api.telegram.org/bot{TOKEN}"
 DATI_URL = os.environ.get("DATI_URL", "")   # cartella dei dati della dashboard (…/data)
+DATI_LOCALE = os.environ.get("DATI_LOCALE", "")   # aste.enc preso dal ramo "stato" (più aggiornato di Pages)
+GH_TOKEN = os.environ.get("GH_TOKEN", "")
+REPO = os.environ.get("GITHUB_REPOSITORY", "")
+RAMO = os.environ.get("GITHUB_REF_NAME", "main")
+FINESTRA = int(os.environ.get("BOT_FINESTRA", "0") or 0)   # secondi di ascolto dopo il primo giro
+
+
+# ---------------------------------------------------------------- file del repository via API (con controllo sha)
+
+class Conflitto(Exception):
+    pass
+
+
+def _gh(metodo, percorso, **kw):
+    return requests.request(metodo, f"https://api.github.com/repos/{REPO}/{percorso}", timeout=30,
+                            headers={"Authorization": f"Bearer {GH_TOKEN}", "Accept": "application/vnd.github+json",
+                                     "X-GitHub-Api-Version": "2022-11-28"}, **kw)
+
+
+def leggi_file(nome: str):
+    """(testo, sha) della versione ATTUALE su GitHub; senza token, il file della copia locale."""
+    if GH_TOKEN and REPO:
+        r = _gh("GET", f"contents/{nome}", params={"ref": RAMO, "t": int(time.time())})
+        if r.status_code == 404:
+            return None, None
+        r.raise_for_status()
+        j = r.json()
+        return base64.b64decode(j["content"]).decode("utf-8"), j["sha"]
+    f = ROOT / nome
+    return (f.read_text(encoding="utf-8"), None) if f.exists() else (None, None)
+
+
+def scrivi_file(nome: str, testo: str, sha, messaggio: str):
+    """Scrive solo se su GitHub c'è ancora la versione `sha` (altrimenti Conflitto)."""
+    if not (GH_TOKEN and REPO):
+        (ROOT / nome).write_text(testo, encoding="utf-8")
+        return
+    corpo = {"message": messaggio, "branch": RAMO, "content": base64.b64encode(testo.encode()).decode(),
+             "committer": {"name": "monitor-aste-bot", "email": "41898282+github-actions[bot]@users.noreply.github.com"}}
+    if sha:
+        corpo["sha"] = sha
+    r = _gh("PUT", f"contents/{nome}", json=corpo)
+    if r.status_code in (409, 422):
+        raise Conflitto(nome)
+    r.raise_for_status()
+    (ROOT / nome).write_text(testo, encoding="utf-8")   # tiene allineata anche la copia locale
+
+
+def rilancia_monitor():
+    if GH_TOKEN and REPO:
+        r = _gh("POST", "actions/workflows/monitor.yml/dispatches", json={"ref": RAMO})
+        print("Monitor rilanciato" if r.status_code == 204 else f"Rilancio monitor fallito: {r.status_code} {r.text[:200]}")
 
 
 def dati_dashboard() -> dict:
-    """Scarica i dati della dashboard (cifrati se c'è la password)."""
+    """Dati della dashboard: prima lo stato appena salvato dal monitor (ramo "stato"), poi Pages."""
+    if DATI_LOCALE and Path(DATI_LOCALE).exists() and CHIAVE:
+        try:
+            return decifra(Path(DATI_LOCALE).read_text(encoding="utf-8"), CHIAVE)
+        except Exception:  # noqa: BLE001
+            pass
     base = DATI_URL.rsplit("/", 1)[0] if DATI_URL.endswith(".json") else DATI_URL.rstrip("/")
     if CHIAVE:
         r = requests.get(base + "/aste.enc", timeout=90)
@@ -64,23 +125,52 @@ class Utente:
     def __init__(self):
         self.dati = {"fav": {}, "stati": {}, "note": {}}
         self.cambiato = False
-        if UTENTE.exists():
-            t = UTENTE.read_text(encoding="utf-8")
-            self.dati = decifra(t, CHIAVE) if (CHIAVE and e_cifrato(t)) else json.loads(t)
+        self.mie = {}            # le stelle cambiate in questo giro: {id: {"v", "ts"}}
+        t, self.sha = leggi_file(UTENTE.name)
+        if t:
+            self.dati = self._apri(t)
+
+    @staticmethod
+    def _apri(t):
+        return decifra(t, CHIAVE) if (CHIAVE and e_cifrato(t)) else json.loads(t)
 
     def seguite(self) -> list:
         fav = [(k, v.get("ts", 0)) for k, v in (self.dati.get("fav") or {}).items() if isinstance(v, dict) and v.get("v")]
         return [k for k, _ in sorted(fav, key=lambda x: x[1])]
 
+    def segue(self, id_) -> bool:
+        v = (self.dati.get("fav") or {}).get(id_)
+        return bool(v.get("v")) if isinstance(v, dict) else bool(v)
+
     def segui(self, id_, on=True):
-        self.dati.setdefault("fav", {})[id_] = {"v": bool(on), "ts": int(time.time() * 1000)}
+        """Imposta (non inverte) lo stato: ripetere la stessa operazione non cambia il risultato."""
+        x = {"v": bool(on), "ts": int(time.time() * 1000)}
+        self.dati.setdefault("fav", {})[id_] = x
+        self.mie[id_] = x
         self.cambiato = True
 
-    def salva(self):
+    def salva(self, tentativi: int = 6):
+        """Unisce le mie stelle a quelle attuali su GitHub (vince la più recente, come la dashboard)
+        e scrive con il controllo dello sha. Se nel frattempo qualcuno ha scritto, rilegge e riprova."""
         if not self.cambiato:
             return None
-        UTENTE.write_text(cifra(self.dati, CHIAVE) if CHIAVE else json.dumps(self.dati, ensure_ascii=False), encoding="utf-8")
-        return UTENTE.name
+        for i in range(tentativi):
+            if i:
+                t, self.sha = leggi_file(UTENTE.name)
+                self.dati = self._apri(t) if t else {"fav": {}, "stati": {}, "note": {}}
+            fav = self.dati.setdefault("fav", {})
+            for id_, x in self.mie.items():
+                ora = fav.get(id_)
+                if not isinstance(ora, dict) or int(ora.get("ts") or 0) <= x["ts"]:
+                    fav[id_] = x
+            testo = cifra(self.dati, CHIAVE) if CHIAVE else json.dumps(self.dati, ensure_ascii=False)
+            try:
+                scrivi_file(UTENTE.name, testo, self.sha, "Aste seguite aggiornate dal bot Telegram")
+                self.cambiato, self.mie = False, {}
+                return UTENTE.name
+            except Conflitto:
+                time.sleep(1 + i)
+        raise RuntimeError("utente.enc: troppi conflitti di scrittura")
 
 
 _DASH = {}
@@ -96,13 +186,25 @@ def dash() -> dict:
 
 
 def id_da_callback(dato: str):
-    if dato.startswith("s:"):
+    if dato[:2] in ("s:", "u:"):
         return dato[2:]
-    if dato.startswith("h:"):
+    if dato[:2] in ("h:", "k:"):
         for a in dash().get("aste", []):
             if hashlib.sha1(a["id"].encode()).hexdigest()[:20] == dato[2:]:
                 return a["id"]
     return None
+
+
+def intento_callback(dato: str, msg: dict):
+    """True = segui, False = non seguire più. Per i pulsanti vecchi ("s:"/"h:" usati come interruttore)
+    decide l'etichetta attualmente mostrata: "★ Seguita" vuol dire che il tocco chiede di smettere."""
+    if dato[:2] in ("u:", "k:"):
+        return False
+    for r in ((msg.get("reply_markup") or {}).get("inline_keyboard")) or []:
+        for b in r:
+            if b.get("callback_data") == dato:
+                return not (b.get("text") or "").startswith("★")
+    return True
 
 
 def id_da_messaggio(msg: dict):
@@ -143,16 +245,18 @@ def titolo_asta(id_: str) -> str:
 
 
 def tastiera_segui(msg: dict, id_: str, on: bool) -> str:
-    """Stessi pulsanti dell'avviso, cambia solo l'etichetta di "Segui" (resta al suo posto)."""
-    righe = ((msg.get("reply_markup") or {}).get("inline_keyboard")) or [[]]
-    testo = "★ Seguita" if on else "☆ Segui"
+    """Stessi pulsanti dell'avviso; il pulsante "Segui" cambia etichetta e AZIONE (resta al suo posto):
+    "★ Seguita" porta il comando "non seguire più", "☆ Segui" il comando "segui"."""
+    from extra import dati_segui
+    righe = copy.deepcopy(((msg.get("reply_markup") or {}).get("inline_keyboard")) or [[]])
+    testo, dato = ("★ Seguita", dati_segui(id_, False)) if on else ("☆ Segui", dati_segui(id_, True))
     trovato = False
     for r in righe:
         for b in r:
             if b.get("callback_data"):
-                b["text"], trovato = testo, True
+                b["text"], b["callback_data"], trovato = testo, dato, True
     if not trovato:
-        righe[-1].append({"text": testo, "callback_data": "s:" + id_})
+        righe[-1].append({"text": testo, "callback_data": dato})
     return json.dumps({"inline_keyboard": righe})
 
 
@@ -221,9 +325,11 @@ class Impostazioni:
         self.base = yaml.safe_load(CONFIG.read_text(encoding="utf-8")) or {}
         self.cifrato = bool(CHIAVE and PRIV.exists())
         if self.cifrato:
-            self.pref = decifra(PRIV.read_text(encoding="utf-8"), CHIAVE)
+            t, self.sha = leggi_file(PRIV.name)
+            self.pref = decifra(t, CHIAVE) if t else {}
         else:
-            self.pref = json.loads(PREF.read_text(encoding="utf-8")) if PREF.exists() else {}
+            t, self.sha = leggi_file(PREF.name)
+            self.pref = json.loads(t) if t else {}
         self.cambiato = False
 
     def get(self, k, default=None):
@@ -236,13 +342,14 @@ class Impostazioni:
         self.cambiato = True
 
     def salva(self):
+        """Scrive solo se nessuno ha cambiato le impostazioni nel frattempo (dal PC): altrimenti Conflitto."""
         if not self.cambiato:
             return None
-        if self.cifrato:
-            PRIV.write_text(cifra(self.pref, CHIAVE), encoding="utf-8")
-            return PRIV.name
-        PREF.write_text(json.dumps(self.pref, ensure_ascii=False, indent=1), encoding="utf-8")
-        return PREF.name
+        nome = PRIV.name if self.cifrato else PREF.name
+        testo = cifra(self.pref, CHIAVE) if self.cifrato else json.dumps(self.pref, ensure_ascii=False, indent=1)
+        scrivi_file(nome, testo, self.sha, "Impostazioni aggiornate dal bot Telegram")
+        self.cambiato = False
+        return nome
 
 
 def voce_txt(i, v):
@@ -319,7 +426,7 @@ def esegui(cmd, arg, imp: Impostazioni, flag: dict, ut: "Utente" = None, msg: di
             return ("Rispondi (tieni premuto › Rispondi) a un avviso e scrivi /" + cmd + ".\n"
                     "Oppure: /segui 4654625 (numero PVP) · /smetti 2 (numero di /seguite).\n"
                     "Sugli avvisi nuovi c'è anche il pulsante ☆ Segui.")
-        if on and id_ in ut.seguite():
+        if on and ut.segue(id_):
             return f"La segui già: {e(titolo_asta(id_))}"
         ut.segui(id_, on)
         return (f"⭐ Ora segui: <b>{e(titolo_asta(id_))}</b>\nTi avviso se cambiano prezzo o data, e a 48 h, 24 h e 2 h dalla chiusura."
@@ -556,38 +663,28 @@ def output(k, v):
     print(f"{k}={v}")
 
 
-def main():
+def elabora(upd: list, flag: dict):
+    """Esegue un blocco di aggiornamenti Telegram e salva. Torna solo se il salvataggio è riuscito."""
     global CHAT
-    if not TOKEN or not CHATS:
-        print("TELEGRAM_BOT_TOKEN o TELEGRAM_CHAT_ID mancanti")
-        sys.exit(0)
-    r = tg("getUpdates", timeout=0, allowed_updates=json.dumps(["message", "callback_query"]))
-    upd = r.get("result") or []
-    if not upd:
-        output("modificato", "false"); output("aggiorna", "false"); output("conferma", ""); output("file", "")
-        return
-    # menù dei comandi (una volta ogni tanto non fa male)
-    tg("setMyCommands", commands=json.dumps([{"command": c, "description": d[:250]} for c, d in COMANDI]))
     imp = Impostazioni()
     ut = Utente()
-    flag = {"aggiorna": False}
+    pulsanti = []       # (callback, chat, msg, id_, on): la risposta definitiva parte dopo il salvataggio
     for u in upd:
         cb = u.get("callback_query")
         if cb:
-            # pulsante "☆ Segui" sotto un avviso
+            # pulsante "☆ Segui" / "★ Seguita" sotto un avviso
             msg = cb.get("message") or {}
             chat = str((msg.get("chat") or {}).get("id") or (cb.get("from") or {}).get("id"))
             if chat not in CHATS:
                 continue
-            id_ = id_da_callback(cb.get("data") or "")
+            dato = cb.get("data") or ""
+            id_ = id_da_callback(dato)
             if not id_:
                 tg("answerCallbackQuery", callback_query_id=cb["id"], text="Asta non trovata (forse è già chiusa).")
                 continue
-            on = id_ not in ut.seguite()
+            on = intento_callback(dato, msg)
             ut.segui(id_, on)
-            tg("answerCallbackQuery", callback_query_id=cb["id"], text="⭐ La segui" if on else "Non la segui più")
-            if msg.get("message_id"):
-                tg("editMessageReplyMarkup", chat_id=chat, message_id=msg["message_id"], reply_markup=tastiera_segui(msg, id_, on))
+            pulsanti.append((cb, chat, msg, id_, on))
             continue
         msg = u.get("message") or {}
         mittente = str((msg.get("chat") or {}).get("id"))
@@ -616,14 +713,63 @@ def main():
                     tg("sendMessage", chat_id=altro, parse_mode="HTML",
                        text=f"ℹ️ <b>{e(chi)}</b> ha cambiato le impostazioni: <code>{e(testo[:200])}</code>")
         imp.cambiato = imp.cambiato or prima
-    file_salvato = imp.salva()
-    file_utente = ut.salva()
-    if imp.cambiato:
-        flag["aggiorna"] = True
-    output("modificato", "true" if (imp.cambiato or ut.cambiato) else "false")
-    output("file", " ".join(f for f in (file_salvato, file_utente) if f))
-    output("aggiorna", "true" if flag["aggiorna"] else "false")
-    output("conferma", str(upd[-1]["update_id"] + 1))
+
+    # --- salvataggio (prima di dire "fatto" ai pulsanti e di segnare i messaggi come letti)
+    try:
+        if imp.salva():
+            flag["aggiorna"] = True
+    except Conflitto:
+        rispondi("⚠️ Le impostazioni sono state cambiate altrove nello stesso momento (dal PC?): "
+                 "la tua ultima modifica non è stata salvata. Ripeti il comando.")
+    ut.salva()          # se fallisce solleva: i messaggi NON vengono segnati come letti e verranno rielaborati
+
+    for cb, chat, msg, id_, on in pulsanti:
+        tg("answerCallbackQuery", callback_query_id=cb["id"], text="⭐ La segui" if on else "Non la segui più")
+        if msg.get("message_id"):
+            tg("editMessageReplyMarkup", chat_id=chat, message_id=msg["message_id"], reply_markup=tastiera_segui(msg, id_, on))
+
+
+def leggi_aggiornamenti(offset=None, attesa=0) -> list:
+    dati = {"timeout": attesa, "allowed_updates": json.dumps(["message", "callback_query"])}
+    if offset:
+        dati["offset"] = offset
+    try:
+        r = requests.post(f"{API}/getUpdates", data=dati, timeout=attesa + 15).json()
+    except (requests.RequestException, ValueError):
+        return []
+    if not r.get("ok"):
+        # 409 = un'altra richiesta getUpdates in corso (es. il Worker che controlla): si riprova al giro dopo
+        print("getUpdates:", r.get("error_code"), r.get("description"))
+        time.sleep(2)
+        return []
+    return r.get("result") or []
+
+
+def main():
+    if not TOKEN or not CHATS:
+        print("TELEGRAM_BOT_TOKEN o TELEGRAM_CHAT_ID mancanti")
+        sys.exit(0)
+    flag = {"aggiorna": False}
+    fine = time.time() + FINESTRA
+    offset, comandi_ok, giri = None, False, 0
+    while True:
+        attesa = 0 if giri == 0 else max(0, min(25, int(fine - time.time())))
+        upd = leggi_aggiornamenti(offset, attesa)
+        giri += 1
+        if upd:
+            if not comandi_ok:   # menù dei comandi (una volta ogni tanto non fa male)
+                tg("setMyCommands", commands=json.dumps([{"command": c, "description": d[:250]} for c, d in COMANDI]))
+                comandi_ok = True
+            elabora(upd, flag)
+            # salvataggio riuscito: la prossima getUpdates con questo offset li segna come letti
+            offset = upd[-1]["update_id"] + 1
+            if flag["aggiorna"]:
+                rilancia_monitor()
+                flag["aggiorna"] = False
+        if time.time() >= fine:
+            break
+    if offset:   # conferma finale a Telegram: questi aggiornamenti non torneranno più
+        requests.post(f"{API}/getUpdates", data={"offset": offset, "timeout": 0, "limit": 1}, timeout=20)
 
 
 if __name__ == "__main__":

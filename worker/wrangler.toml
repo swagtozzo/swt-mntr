@@ -1,0 +1,11 @@
+name = "monitor-aste-campanello"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+REPO = "swagtozzo/swt-mntr"
+RAMO = "main"
+WORKFLOW = "bot.yml"
+
+[triggers]
+crons = ["* * * * *"]   # ogni minuto (consentito nel piano gratuito)

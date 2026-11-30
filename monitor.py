@@ -1179,7 +1179,7 @@ def main():
     if ripartenza:
         log(f"RIPARTENZA DA ZERO ({rip})")
         dati = {"aste": [], "stato": {"ripartenza": rip, **{k: stato_prec[k] for k in
-                ("coordinate", "demanio_bandi", "prezzi_metalli") if k in stato_prec}}}
+                ("coordinate", "demanio_bandi", "prezzi_metalli", "notifiche") if k in stato_prec}}}
     esistenti = {a["id"]: a for a in dati.get("aste", [])}
     ultimo = dati.get("aggiornato")
     primo_avvio = not ultimo
@@ -1384,6 +1384,29 @@ def main():
     extra.archivia(archivio, chiuse, chiave_storico, oggi_d.isoformat())
     extra.segna_deserte(archivio, tenute, chiave_storico)
 
+    # --- salvataggio (usato anche come "checkpoint" subito dopo gli invii Telegram)
+    def salva():
+        out = {
+            "aggiornato": adesso,
+            "fonti": esito_fonti,
+            "categorie": CATEGORIE_LABEL,
+            "nuovi_ultimo_giro": len(nuovi),
+            "casa": bool(casa_xy),
+            "diritti": cfg.get("diritti_portali") or {},
+            "stato": {**stato, "storico_prezzi": {k: v for k, v in storico.items()
+                                                  if v[1] >= (oggi_d - dt.timedelta(days=730)).isoformat()},
+                      "demanio_bandi": dict(list(cache_bandi.items())[-300:]),
+                      "fonti_inizializzate": sorted(inizializzate | {k for k, v in esito_fonti.items() if v.get("ok")})},
+            "aste": tenute,
+        }
+        scrivi_dato("aste", out)
+        scrivi_dato("archivio", archivio)
+        # segnale per il workflow: lo stato di questo giro è su disco e va salvato nel ramo "stato"
+        (DATI_DIR / ".stato_scritto").write_text(adesso, encoding="utf-8")
+
+    # registro delle notifiche già partite: impedisce i doppioni anche se un giro rilegge uno stato vecchio
+    registro = extra.Registro(stato.setdefault("notifiche", {}))
+
     # --- avvisi Telegram
     inviati = 0
     modalita = cfg.get("avvisi_modalita", "subito")
@@ -1407,7 +1430,11 @@ def main():
         for a, _ in da_avvisare[:massimo]:
             aggiorna_perche(a)
         for a, r in da_avvisare[:massimo]:
+            chiave = extra.Registro.chiave("nuovo", a["id"])
+            if registro.gia(chiave):
+                continue
             if telegram_avviso(a, r):
+                registro.segna(chiave)
                 inviati += 1
             time.sleep(1.1)
         resto = len(da_avvisare) - massimo
@@ -1423,14 +1450,14 @@ def main():
     if not cfg.get("avvisi_in_pausa") and not primo_avvio:
         # promemoria sulle aste che segui
         try:
-            n = extra.promemoria(tenute, carica_utente(), stato.setdefault("promemoria", {}), adesso_dt, telegram_invia, euro)
+            n = extra.promemoria(tenute, carica_utente(), stato.setdefault("promemoria", {}), adesso_dt, telegram_invia, euro, registro)
             if n:
                 log(f"  Promemoria inviati: {n}")
         except Exception:  # noqa: BLE001
             traceback.print_exc()
         # novità sulle aste che segui (prezzo, data, ribasso, chiusura)
         try:
-            n = extra.variazioni_seguite(tenute, carica_utente(), stato.setdefault("seguite_foto", {}), telegram_invia, euro)
+            n = extra.variazioni_seguite(tenute, carica_utente(), stato.setdefault("seguite_foto", {}), telegram_invia, euro, registro)
             if n:
                 log(f"  Aggiornamenti su aste seguite: {n}")
         except Exception:  # noqa: BLE001
@@ -1443,6 +1470,13 @@ def main():
     # allarme se una fonte smette di funzionare
     extra.controlla_fonti(esito_fonti, stato.setdefault("errori_fonti", {}), telegram_invia)
 
+    # checkpoint: lo stato con le notifiche appena partite va su disco SUBITO, così se il resto del giro
+    # si blocca il workflow salva comunque questo stato e al giro dopo non si rimanda nulla
+    try:
+        salva()
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+
     # --- dintorni degli altri immobili in dashboard (pochi per giro) e motivi per la dashboard
     try:
         n = calcola_dintorni(sorted(tenute, key=lambda a: a.get("scadenza") or "9999"), int(cfg.get("dintorni_per_giro", 30)))
@@ -1454,21 +1488,7 @@ def main():
         aggiorna_perche(a)
 
     # --- salva
-    out = {
-        "aggiornato": adesso,
-        "fonti": esito_fonti,
-        "categorie": CATEGORIE_LABEL,
-        "nuovi_ultimo_giro": len(nuovi),
-        "casa": bool(casa_xy),
-        "diritti": cfg.get("diritti_portali") or {},
-        "stato": {**stato, "storico_prezzi": {k: v for k, v in storico.items()
-                                              if v[1] >= (oggi_d - dt.timedelta(days=730)).isoformat()},
-                  "demanio_bandi": dict(list(cache_bandi.items())[-300:]),
-                  "fonti_inizializzate": sorted(inizializzate | {k for k, v in esito_fonti.items() if v.get("ok")})},
-        "aste": tenute,
-    }
-    scrivi_dato("aste", out)
-    scrivi_dato("archivio", archivio)
+    salva()
 
     log(f"Fatto. In dashboard: {len(tenute)} · nuovi: {len(nuovi)} · avvisi inviati: {inviati} · archivio: {len(archivio)} · fonti: {esito_fonti}")
     if not any(f.get("ok") for f in esito_fonti.values()):
