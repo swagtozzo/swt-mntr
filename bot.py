@@ -219,10 +219,7 @@ def _codice_id(id_: str) -> str:
     return hashlib.sha1(id_.encode()).hexdigest()[:20]
 
 
-def dato_cb(corto: str, lungo: str, id_: str) -> str:
-    """callback_data entro i 64 byte di Telegram: "<corto><id>" oppure "<lungo><sha1 20 caratteri>"."""
-    d = corto + id_
-    return d if len(d.encode()) <= 64 else lungo + _codice_id(id_)
+dato_cb = U.dato_cb        # una sola implementazione (utente.py), usata anche dagli avvisi del monitor
 
 
 def id_da_codice(cod: str):

@@ -907,22 +907,24 @@ def telegram_chat():
     return [c.strip() for c in os.environ.get("TELEGRAM_CHAT_ID", "").replace(";", ",").split(",") if c.strip()]
 
 
-def telegram_invia(testo: str):
+def telegram_invia(testo: str, reply_markup: str | None = None):
     token, chats = os.environ.get("TELEGRAM_BOT_TOKEN"), telegram_chat()
     if not token or not chats:
         return False
     ok = False
     for chat in chats:
-        ok = _telegram_invia_a(token, chat, testo) or ok
+        ok = _telegram_invia_a(token, chat, testo, reply_markup=reply_markup) or ok
     return ok
 
 
-def _telegram_invia_a(token, chat, testo, tentativi=3):
-    r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage", timeout=30, data={
-        "chat_id": chat, "text": testo, "parse_mode": "HTML", "disable_web_page_preview": "true"})
+def _telegram_invia_a(token, chat, testo, tentativi=3, reply_markup=None):
+    dati = {"chat_id": chat, "text": testo, "parse_mode": "HTML", "disable_web_page_preview": "true"}
+    if reply_markup:
+        dati["reply_markup"] = reply_markup
+    r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage", timeout=30, data=dati)
     if r.status_code == 429 and tentativi > 0:
         time.sleep(int(r.json().get("parameters", {}).get("retry_after", 5)) + 1)
-        return _telegram_invia_a(token, chat, testo, tentativi - 1)
+        return _telegram_invia_a(token, chat, testo, tentativi - 1, reply_markup)
     if not r.ok:
         log(f"  Telegram errore (chat {chat}):", r.status_code, r.text[:200])
     return r.ok
@@ -1531,6 +1533,14 @@ def main():
                 n = extra.variazioni_seguite(tenute, utente_ora, stato.setdefault("seguite_foto", {}), telegram_invia, euro, registro)
                 if n:
                     log(f"  Aggiornamenti su aste seguite: {n}")
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+            # conferme su Telegram per stelle e stati messi dalla dashboard (/conferme on|off dal bot)
+            try:
+                n = extra.conferme_dashboard(tenute + chiuse_recenti, utente_ora, stato, telegram_invia, euro, registro,
+                                             attive=cfg.get("conferme_dashboard", True) is not False)
+                if n:
+                    log(f"  Conferme di azioni dalla dashboard: {n}")
             except Exception:  # noqa: BLE001
                 traceback.print_exc()
         # riepilogo del mattino

@@ -214,14 +214,41 @@ class Registro:
     def segna(self, chiave: str):
         self.dati[chiave] = self.oggi
 
-    def invia(self, chiave: str, invia, testo: str) -> bool:
+    def invia(self, chiave: str, invia, testo: str, tastiera: str | None = None) -> bool:
         """Manda `testo` solo se `chiave` non è mai partita. True solo se l'ha mandato adesso."""
         if self.gia(chiave):
             return False
-        if invia(testo):
+        if manda(invia, testo, tastiera):
             self.segna(chiave)
             return True
         return False
+
+
+def manda(invia, testo: str, tastiera: str | None = None) -> bool:
+    """invia(testo, reply_markup=...) se c'è una tastiera; le funzioni vecchie senza quel parametro
+    ricevono solo il testo."""
+    if not tastiera:
+        return invia(testo)
+    try:
+        return invia(testo, reply_markup=tastiera)
+    except TypeError:
+        return invia(testo)
+
+
+def _righe_utente(utente: dict, id_: str, euro, max_=True) -> list:
+    """Righe "Stato", "Il tuo massimo", "Nota" di un lotto (solo quelle presenti)."""
+    import utente as _ut
+    r = []
+    st = _ut.stato(utente, id_)
+    if st:
+        r.append("📋 Stato: " + _ut.STATI.get(st, st))
+    mx = _ut.massimo(utente, id_)
+    if max_ and mx:
+        r.append("💶 Il tuo massimo: " + euro(mx))
+    nt = _ut.nota(utente, id_)
+    if nt:
+        r.append("📝 Nota: " + html.escape(nt[:300]))
+    return r
 
 
 def _nessun_registro():
@@ -236,8 +263,6 @@ SOGLIE = (48, 24, 2)
 
 def promemoria(aste: list, utente: dict, inviati: dict, adesso: dt.datetime, invia, euro, registro: Registro | None = None):
     """Messaggio a 48h, 24h e 2h dalla chiusura per le aste con la stella o con stato Da valutare/Sopralluogo/Offerta."""
-    stati = {k: v.get("s") for k, v in (utente.get("stati") or {}).items() if isinstance(v, dict)}
-    note = {k: v.get("t") for k, v in (utente.get("note") or {}).items() if isinstance(v, dict) and v.get("t")}
     per_id = {a["id"]: a for a in aste}
     n = 0
     for id_ in aste_seguite(utente):
@@ -258,16 +283,16 @@ def promemoria(aste: list, utente: dict, inviati: dict, adesso: dt.datetime, inv
         inviati[id_] = sorted(gia | {s for s in SOGLIE if ore <= s})
         g = next((p for p in a.get("portali") or [] if p.get("tipo") == "V"), None)
         quando = f"{int(ore)} ore" if ore >= 2 else f"{max(1, int(ore * 60))} minuti"
+        import utente as _ut
         righe = [f"⏰ <b>Mancano {quando}</b> alla chiusura", f"<b>{html.escape(a['titolo'][:150])}</b>"]
-        if stati.get(id_):
-            righe.append("Stato: " + {"valutare": "Da valutare", "sopralluogo": "Sopralluogo", "offerta": "Offerta fatta"}.get(stati[id_], stati[id_]))
         if a.get("prezzo_base"):
             righe.append("Prezzo base " + euro(a["prezzo_base"]))
-        if note.get(id_):
-            righe.append("Nota: " + html.escape(note[id_][:300]))
-        righe.append(f"<a href=\"{html.escape((g or {}).get('url') or a['url'])}\">Apri l'asta</a>")
+        righe += _righe_utente(utente, id_, euro)
+        link = (g or {}).get('url') or a['url']
+        kb = _ut.tastiera_lotto(id_, _ut.stella(utente, id_), _ut.stato(utente, id_), link, "Apri l'asta",
+                                rapidi=[("offerta", "✅ Offerta fatta"), ("scartata", "🗑 Scartata")])
         soglia = min(dovute)
-        if (registro or _nessun_registro()).invia(Registro.chiave("promemoria", id_, a["scadenza"], soglia), invia, "\n".join(righe)):
+        if (registro or _nessun_registro()).invia(Registro.chiave("promemoria", id_, a["scadenza"], soglia), invia, "\n".join(righe), kb):
             n += 1
     for k in list(inviati):
         if k not in per_id:
@@ -311,10 +336,18 @@ def variazioni_seguite(aste: list, utente: dict, foto: dict, invia, euro, regist
                          if chiusa else
                          f"⚠️ <b>Non è più tra le aste aperte</b>: {html.escape(prima.get('t', id_)[:150])}\n"
                          "Potrebbe essere stata sospesa, rinviata o ritirata: controlla la scheda.")
-                if prima.get("u"):
-                    testo += f"\n<a href=\"{html.escape(prima['u'])}\">Apri la scheda</a>"
+                import utente as _ut
+                rapidi = None
+                if chiusa and _ut.stato(utente, id_) == "offerta":
+                    # avevi fatto un'offerta: com'è andata? (un tocco imposta lo stato, la vedi in "Chiuse di recente")
+                    testo += "\n\nAvevi fatto un'offerta: com'è andata?"
+                    rapidi = [("vinta", "🏆 Vinta"), ("scartata", "❌ Persa / Scartata")]
+                extra_r = _righe_utente(utente, id_, euro)
+                if extra_r:
+                    testo += "\n" + "\n".join(extra_r)
+                kb = _ut.tastiera_lotto(id_, _ut.stella(utente, id_), _ut.stato(utente, id_), prima.get("u"), rapidi=rapidi)
                 # chiave per asta + data di chiusura: la stessa chiusura non viene mai annunciata due volte
-                if registro.invia(Registro.chiave("chiusa" if chiusa else "sparita", id_, fine), invia, testo):
+                if registro.invia(Registro.chiave("chiusa" if chiusa else "sparita", id_, fine), invia, testo, kb):
                     n += 1
                 foto.pop(id_, None)
             continue
@@ -325,12 +358,68 @@ def variazioni_seguite(aste: list, utente: dict, foto: dict, invia, euro, regist
                     for k, nome, fmt in campi if prima.get(k) != ora[k] and ora[k] is not None]
             if diff:
                 g = next((p for p in a.get("portali") or [] if p.get("tipo") == "V"), None)
+                import utente as _ut
                 righe = ["🔁 <b>Novità su un'asta che segui</b>", f"<b>{html.escape(a['titolo'][:150])}</b>", *diff,
-                         f"<a href=\"{html.escape((g or {}).get('url') or a['url'])}\">Apri l'asta</a>"]
+                         *_righe_utente(utente, id_, euro)]
+                kb = _ut.tastiera_lotto(id_, _ut.stella(utente, id_), _ut.stato(utente, id_),
+                                        (g or {}).get('url') or a['url'], "Apri l'asta")
                 firma = hashlib.sha1(repr([(k, prima.get(k), ora[k]) for k, _, _ in campi]).encode()).hexdigest()[:16]
-                if registro.invia(Registro.chiave("variazione", id_, firma), invia, "\n".join(righe)):
+                if registro.invia(Registro.chiave("variazione", id_, firma), invia, "\n".join(righe), kb):
                     n += 1
         foto[id_] = ora
+    return n
+
+
+# ---------------------------------------------------------------- conferme delle azioni fatte in dashboard
+
+def conferme_dashboard(aste: list, utente: dict, stato: dict, invia, euro, registro: Registro | None = None,
+                       attive: bool = True) -> int:
+    """Un messaggio su Telegram per ogni stella accesa o stato impostato DALLA DASHBOARD (da:"dash")
+    dopo l'ultimo giro, con i pulsanti per gestire il lotto da lì. `stato["conferme_ts"]` ricorda il ts
+    più recente già visto: al primo giro si parte da lì senza mandare niente (niente valanga di vecchie
+    stelle); il Registro impedisce doppioni anche se lo stato del monitor tornasse indietro."""
+    import utente as _ut
+    registro = registro or _nessun_registro()
+    voci = []
+    for sez in ("fav", "stati"):
+        for id_, x in (utente.get(sez) or {}).items():
+            if isinstance(x, dict) and x.get("da") == "dash":
+                voci.append((_ut.ts_di(x), sez, id_, x))
+    if not voci:
+        return 0
+    massimo = max(t for t, *_ in voci)
+    da = stato.get("conferme_ts")
+    stato["conferme_ts"] = max(int(da or 0), massimo)
+    if da is None or not attive:
+        return 0
+    per_id = {a["id"]: a for a in aste}
+    per_lotto = {}
+    for t, sez, id_, x in sorted(voci):
+        if t <= int(da):
+            continue
+        if sez == "fav" and not x.get("v"):
+            continue                      # stella tolta: niente conferma
+        per_lotto.setdefault(id_, []).append((t, sez, x))
+    n = 0
+    for id_, cambi in per_lotto.items():
+        a = per_id.get(id_)
+        sch = (utente.get("scheda") or {}).get(id_) or {}
+        titolo = (a or {}).get("titolo") or sch.get("t") or id_
+        link = (a or {}).get("url") or sch.get("u")
+        cosa = []
+        if any(s == "fav" for _, s, _ in cambi):
+            cosa.append("⭐ ora la segui")
+        st = next((x.get("s") for _, s, x in reversed(cambi) if s == "stati"), "—")
+        if st != "—":
+            cosa.append("📋 " + (_ut.STATI.get(st, st) if st else "stato tolto"))
+        righe = ["🖥 <b>Dalla dashboard</b>: " + ", ".join(cosa), f"<b>{html.escape(titolo[:150])}</b>"]
+        if a and a.get("scadenza"):
+            righe.append("Chiude " + a["scadenza"].replace("T", " ore "))
+        righe += [r for r in _righe_utente(utente, id_, euro) if not r.startswith("📋")]
+        kb = _ut.tastiera_lotto(id_, _ut.stella(utente, id_), _ut.stato(utente, id_), link)
+        chiave = Registro.chiave("conferma", id_, max(t for t, *_ in cambi))
+        if registro.invia(chiave, invia, "\n".join(righe), kb):
+            n += 1
     return n
 
 

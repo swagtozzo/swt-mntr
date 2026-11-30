@@ -157,6 +157,36 @@ def voce(dati: dict, sez: str, id_: str, valori: dict, da: str) -> dict:
     return {**valori, "ts": ts, "da": da}
 
 
+# ---------------------------------------------------------------- pulsanti Telegram (bot e monitor)
+
+def dato_cb(corto: str, lungo: str, id_: str) -> str:
+    """callback_data entro i 64 byte di Telegram: "<corto><id>" oppure "<lungo><sha1 20 caratteri>"."""
+    import hashlib
+    d = corto + id_
+    return d if len(d.encode()) <= 64 else lungo + hashlib.sha1(id_.encode()).hexdigest()[:20]
+
+
+def bottone_stato(id_: str, stato_nome, etichetta: str) -> dict:
+    cod = CODICE_DI.get(stato_nome, "0")
+    return {"text": etichetta, "callback_data": dato_cb(f"t:{cod}:", f"T:{cod}:", id_)}
+
+
+def tastiera_lotto(id_: str, segue: bool, stato_attuale=None, link: str | None = None,
+                   nome_link: str = "Apri la scheda", rapidi: list | None = None) -> str:
+    """Tastiera di un messaggio sul lotto (avvisi del monitor e conferme):
+    [link] / [pulsanti rapidi di stato] / [☆ Segui | ★ Seguita] [📋 Stato].
+    `rapidi` = [(stato, etichetta), ...]. Ogni pulsante IMPOSTA un valore (mai "inverti"): il bot li gestisce."""
+    righe = []
+    if link and link.startswith("http"):
+        righe.append([{"text": nome_link, "url": link}])
+    if rapidi:
+        righe.append([bottone_stato(id_, st, et) for st, et in rapidi])
+    segui = ({"text": "★ Seguita", "callback_data": dato_cb("u:", "k:", id_)} if segue
+             else {"text": "☆ Segui", "callback_data": dato_cb("s:", "h:", id_)})
+    righe.append([segui, {"text": "📋 " + (STATI.get(stato_attuale) or "Stato"), "callback_data": dato_cb("m:", "M:", id_)}])
+    return json.dumps({"inline_keyboard": righe})
+
+
 # ---------------------------------------------------------------- file: cifratura
 
 def apri(testo: str | None, chiave: str) -> dict:
