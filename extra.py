@@ -332,7 +332,8 @@ def variazioni_seguite(aste: list, utente: dict, foto: dict, invia, euro, regist
             if prima:
                 fine = prima.get("scadenza") or ""
                 chiusa = bool(fine) and fine[:10] <= dt.date.today().isoformat()
-                testo = (f"🏁 <b>Asta chiusa</b>: {html.escape(prima.get('t', id_)[:150])}\nL'esito è sulla scheda del portale."
+                testo = (f"🏁 <b>Asta chiusa</b>: {html.escape(prima.get('t', id_)[:150])}\n"
+                         "Appena il portale del gestore pubblica l'esito (aggiudicata, quando e a quanto) te lo scrivo."
                          if chiusa else
                          f"⚠️ <b>Non è più tra le aste aperte</b>: {html.escape(prima.get('t', id_)[:150])}\n"
                          "Potrebbe essere stata sospesa, rinviata o ritirata: controlla la scheda.")

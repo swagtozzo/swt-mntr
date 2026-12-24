@@ -24,3 +24,10 @@ foto_per_giro: 600
 
 # Massimo messaggi Telegram per giro (il resto va in un messaggio di riepilogo)
 max_avvisi_per_giro: 25
+
+# Esito delle aste che segui (stella, Da valutare, Sopralluogo, Offerta fatta, Vinta):
+# dopo la chiusura il monitor rilegge la pagina del gestore della vendita finché compare l'esito
+# (aggiudicata, quando e a quanto, oppure deserta), sempre più di rado, per al massimo esiti_giorni.
+esiti: true
+esiti_giorni: 60
+esiti_per_giro: 40      # massimo pagine d'asta controllate in un giro

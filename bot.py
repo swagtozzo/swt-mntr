@@ -33,6 +33,7 @@ import hashlib
 import time
 
 from cifra import cifra, decifra, e_cifrato
+import esiti
 import utente as U
 
 ROOT = Path(__file__).resolve().parent
@@ -369,6 +370,8 @@ CATEGORIE = ["auto_moto", "immobili", "macchinari", "orologi_gioielli", "collezi
 COMANDI = [
     ("dashboard", "Apri la dashboard (e la fisso in cima alla chat)"),
     ("seguite", "Le aste che segui"),
+    ("esiti", "Esito delle aste seguite già chiuse: aggiudicata, quando e a quanto, o deserta"),
+    ("esito", "Controlla adesso l'esito: rispondi a un avviso con /esito (o /esito 2, /esito 4600001)"),
     ("segui", "Segui un'asta: rispondi a un avviso con /segui"),
     ("smetti", "Smetti di seguire: /smetti 2 (o rispondi a un avviso)"),
     ("stato", "Stato di lavoro: rispondi a un avviso con /stato (senza risposta: come /info)"),
@@ -578,6 +581,23 @@ def esegui(cmd, arg, imp: Impostazioni, flag: dict, ut: "Utente" = None, msg: di
                 out.append("   📝 " + e(nt[:120] + ("…" if len(nt) > 120 else "")))
         out.append("\nPer toglierne una: /smetti numero · stato, nota, massimo: rispondi a un avviso con /stato, /nota, /max")
         return "\n".join(out)
+
+    if cmd == "esiti":
+        ora, chiuse = ora_italia(), elenco_esiti()
+        if not chiuse:
+            return ("Nessuna delle aste che segui è ancora chiusa.\nQuando una chiude controllo il portale del gestore "
+                    "finché esce l'esito e ti scrivo: aggiudicata (quando e a quanto) oppure deserta.")
+        out = [f"🔨 <b>Esito delle aste seguite</b> ({len(chiuse)})"]
+        for i, (id_, rec) in enumerate(chiuse[:15], 1):
+            out.append(f"\n{i}. " + esiti.riga_elenco(id_, rec, euro, ora))
+        if len(chiuse) > 15:
+            out.append(f"\n…e altre {len(chiuse) - 15}.")
+        out.append("\nPer controllare subito: /esito numero (di questo elenco), /esito numero PVP, "
+                   "oppure rispondi a un avviso con /esito.")
+        return "\n".join(out)
+
+    if cmd == "esito":
+        return esito_adesso(arg, msg, ut)
 
     if cmd == "stato" and (msg.get("reply_to_message") or (arg and bersaglio(msg, arg, ut)[0])):
         id_, resto = bersaglio(msg, arg, ut)
@@ -840,6 +860,64 @@ def esegui(cmd, arg, imp: Impostazioni, flag: dict, ut: "Utente" = None, msg: di
         return "Fatto: tutte le modifiche fatte dal bot sono state tolte, valgono di nuovo quelle di config.yaml."
 
     return "Comando sconosciuto. Scrivi /aiuto per l'elenco."
+
+
+def ora_italia() -> dt.datetime:
+    """Ora italiana senza fuso (come le date delle aste). L'ora legale cambia di un'ora: qui non conta."""
+    return dt.datetime.now(dt.timezone(dt.timedelta(hours=1))).replace(tzinfo=None)
+
+
+def elenco_esiti() -> list:
+    """Schede degli esiti (dallo stato del monitor) delle aste seguite già chiuse, le più recenti prima."""
+    reg = (dash().get("stato") or {}).get("esiti") or {}
+    ora = ora_italia()
+    out = [(k, r) for k, r in reg.items() if (esiti.fine_gara(r.get("scadenza")) or ora) <= ora]
+    return sorted(out, key=lambda kr: kr[1].get("scadenza") or "", reverse=True)
+
+
+def esito_adesso(arg: str, msg: dict, ut: "Utente") -> str:
+    """/esito: legge SUBITO la pagina del gestore (senza aspettare il giro del monitor) e risponde."""
+    reg = (dash().get("stato") or {}).get("esiti") or {}
+    id_ = None
+    if msg.get("reply_to_message"):
+        id_ = id_da_messaggio(msg["reply_to_message"])
+    else:
+        primo = (arg or "").strip().split(" ")[0]
+        chiuse = elenco_esiti()
+        if primo.isdigit() and len(primo) <= 3 and 1 <= int(primo) <= len(chiuse):
+            id_ = chiuse[int(primo) - 1][0]
+        elif primo:
+            id_ = id_da_testo(primo) or next((c for c in (primo, f"pvp-{primo}") if c in reg), None)
+    if not id_:
+        return ("Di quale asta? Rispondi a un avviso con /esito, oppure /esito 2 (numero di /esiti) "
+                "o /esito 4600001 (numero PVP).")
+    id_ = ut.r(id_)
+    a = next((x for x in dash().get("aste", []) if x["id"] == id_), None)
+    rec = dict(reg.get(id_) or {})
+    if a:
+        rec.update(titolo=a.get("titolo"), url=a.get("url"), prezzo_base=a.get("prezzo_base"),
+                   stima=a.get("stima") or rec.get("stima"), scadenza=a.get("scadenza") or rec.get("scadenza"))
+        rec["pagine"] = esiti.pagine_esito(a) or rec.get("pagine")
+    titolo = e(titolo_asta(id_, ut) if not rec.get("titolo") else rec["titolo"][:80])
+    fine = esiti.fine_gara(rec.get("scadenza"))
+    if fine and fine > ora_italia():
+        return f"⏳ <b>{titolo}</b>\nChiude il {e(esiti._data_it(rec['scadenza']))}: l'esito arriva dopo la gara."
+    if not rec.get("pagine"):
+        return (f"<b>{titolo}</b>\nNon conosco una pagina del gestore con l'esito di quest'asta "
+                "(il gestore non indica il link all'inserzione): controlla la scheda sul portale.")
+    trovato, pagina, errori = esiti.controlla_pagine(rec["pagine"])
+    if trovato and trovato["stato"] in ("aggiudicata", "deserta", "sospesa"):
+        rec["esito"] = {**trovato, "pagina": pagina, "sito": esiti.dominio(pagina), "rilevato": esiti._iso(ora_italia())}
+        testo, kb = esiti.messaggio(id_, rec, ut.vista, euro)
+        tg("sendMessage", chat_id=CHAT, text=testo, parse_mode="HTML", disable_web_page_preview="true", reply_markup=kb)
+        return ""
+    lette = ", ".join(sorted({esiti.dominio(u) for u in rec["pagine"]}))
+    righe = [f"⏳ <b>{titolo}</b>", f"Sul portale ({e(lette)}) l'esito non c'è ancora."]
+    if errori:
+        righe.append("⚠️ Non ho potuto leggere: " + e("; ".join(errori)))
+    righe.append("Il monitor continua a controllare da solo e ti scrive appena compare." if id_ in reg
+                 else "Se segui l'asta, il monitor la controlla da solo dopo la chiusura e ti scrive appena compare.")
+    return "\n".join(righe)
 
 
 def output(k, v):

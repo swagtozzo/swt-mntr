@@ -6,7 +6,7 @@ on:
   workflow_dispatch: {}       # pulsante "Run workflow" o comando /aggiorna del bot
   push:
     branches: [main]
-    paths: ["config.yaml", "privato.enc", "preferenze.json", "docs/index.html", "monitor.py", "extra.py", "gobid/gobid.json"]
+    paths: ["config.yaml", "privato.enc", "preferenze.json", "docs/index.html", "monitor.py", "extra.py", "esiti.py", "gobid/gobid.json"]
 
 permissions:
   contents: write     # SOLO per il ramo "stato" (lo stato del monitor); su main il monitor non scrive mai

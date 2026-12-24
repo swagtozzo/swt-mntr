@@ -29,6 +29,7 @@ import requests
 import yaml
 from bs4 import BeautifulSoup
 
+import esiti
 import extra
 import utente as U
 from cifra import cifra, decifra, e_cifrato
@@ -1215,7 +1216,7 @@ def main():
     if ripartenza:
         log(f"RIPARTENZA DA ZERO ({rip})")
         dati = {"aste": [], "stato": {"ripartenza": rip, **{k: stato_prec[k] for k in
-                ("coordinate", "demanio_bandi", "prezzi_metalli", "notifiche", "alias") if k in stato_prec}}}
+                ("coordinate", "demanio_bandi", "prezzi_metalli", "notifiche", "alias", "esiti") if k in stato_prec}}}
     esistenti = {a["id"]: a for a in dati.get("aste", [])}
     ultimo = dati.get("aggiornato")
     primo_avvio = not ultimo
@@ -1513,6 +1514,7 @@ def main():
                        + f"In dashboard: <b>{len(tenute)}</b> aste aperte · ⭐ {n_lista} nella tua lista · ⚡ {n_occ} occasioni.\n"
                        "Al prossimo giro ti mando i lotti della tua lista; poi solo le aste nuove che rispettano i tuoi avvisi.")
 
+    utente_ora = None
     if not cfg.get("avvisi_in_pausa") and not primo_avvio:
         # utente.enc riletto ADESSO da GitHub: valgono anche le stelle messe durante questo giro
         utente_ora = carica_utente()
@@ -1548,6 +1550,34 @@ def main():
         if ora_riep is not None and adesso_dt.hour == int(ora_riep) and stato.get("ultimo_riepilogo") != oggi_d.isoformat():
             telegram_invia(extra.riepilogo(tenute, adesso_dt, euro))
             stato["ultimo_riepilogo"] = oggi_d.isoformat()
+    # --- esito delle aste seguite già chiuse: aggiudicata (quando e a quanto) oppure deserta (esiti.py).
+    # Il PVP non pubblica il prezzo: lo si legge sul portale del gestore, ricontrollando a intervalli
+    # via via più lunghi finché l'esito compare (al massimo `esiti_giorni` dalla chiusura).
+    reg_esiti = stato.setdefault("esiti", {})
+    if cfg.get("esiti", True) is not False and not primo_avvio:
+        try:
+            u_es = utente_ora if utente_ora is not None else utente
+            traccia = None                     # utente.enc illeggibile: si aggiornano solo le schede già aperte
+            if u_es is not None:
+                u_es = U.rimappa(u_es, alias)
+                traccia = extra.aste_seguite(u_es) | {k for k in (u_es.get("stati") or {}) if U.stato(u_es, k) in ("offerta", "vinta")}
+            conta = esiti.aggiorna(reg_esiti, tenute + chiuse_recenti, tenute, traccia, u_es, adesso_dt,
+                                   None if cfg.get("avvisi_in_pausa") else telegram_invia, euro, registro, chiave_storico,
+                                   giorni=int(cfg.get("esiti_giorni", esiti.GIORNI)),
+                                   massimo=int(cfg.get("esiti_per_giro", 40)), log=log)
+            log(f"  Esiti delle aste seguite: {conta['schede']} schede · {conta['controlli']} pagine controllate · "
+                f"{conta['trovati']} esiti nuovi · {conta['avvisi']} messaggi")
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+    # per la dashboard: l'esito sulle aste seguite già chiuse e, nell'archivio, il prezzo di aggiudicazione
+    for a in tenute + chiuse_recenti:
+        a.pop("esito", None)
+        rec = reg_esiti.get(a["id"])
+        fine = esiti.fine_gara((rec or {}).get("scadenza"))
+        if rec and fine and fine <= adesso_dt:
+            a["esito"] = esiti.per_dashboard(rec)
+    esiti.applica_archivio(archivio, reg_esiti)
+
     # allarme se una fonte smette di funzionare
     extra.controlla_fonti(esito_fonti, stato.setdefault("errori_fonti", {}), telegram_invia)
 

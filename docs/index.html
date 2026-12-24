@@ -246,7 +246,7 @@ aside{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;paddi
 .share a,.share button{font-size:13.5px;padding:7px 13px;border-radius:999px;background:var(--sunk);border:0;text-decoration:none;color:var(--ink);font-weight:500}
 .btn.ai-go{background:var(--ink);border-color:var(--ink);color:var(--paper)}
 #poff{width:100%;max-width:220px;border-radius:var(--r);border:1px solid var(--line);background:var(--paper);padding:9px 12px;font:inherit}
-.b-chiusa{background:var(--line);color:var(--ink2)}.b-max{background:rgba(46,125,50,.12);color:#2e7d32}
+.b-chiusa{background:var(--line);color:var(--ink2)}.b-agg{background:rgba(46,125,50,.14);color:#2e7d32}.b-des{background:rgba(198,40,40,.10);color:#c62828}.b-max{background:rgba(46,125,50,.12);color:#2e7d32}
 textarea{width:100%;min-height:92px;border-radius:var(--r);border:1px solid var(--line);background:var(--paper);padding:10px 12px;font:inherit;resize:vertical}
 .saved{font-size:12.5px;color:var(--green);height:16px;margin-top:4px}
 .toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,20px);background:var(--ink);color:var(--paper);padding:10px 16px;border-radius:999px;font-size:14px;opacity:0;transition:.2s;z-index:30;pointer-events:none}
@@ -834,13 +834,39 @@ function renderRail(base){
 }
 
 function priceHtml(a){
+  if (a.esito && a.esito.s === 'aggiudicata' && a.esito.p) return `<span class="v">${euro(a.esito.p)}</span><span class="s">aggiudicata${a.prezzo_base ? ' · base ' + euro(a.prezzo_base) : ''}</span>`;
   if (a.prezzo_base != null) return `<span class="v">${euro(a.prezzo_base)}</span>` + (a.offerta_minima && a.offerta_minima !== a.prezzo_base ? `<span class="s">offerta minima ${euro(a.offerta_minima)}</span>` : '<span class="s">prezzo base</span>');
   if (a.ribasso_pct) return `<span class="rib">−${a.ribasso_pct}%</span><span class="s">ribasso sul prezzo</span>`;
   return '<span class="na">prezzo nella scheda</span>';
 }
+/* esito delle aste seguite già chiuse (monitor: esiti.py legge il portale del gestore) */
+const dataIt = s => s ? s.slice(0, 10).split('-').reverse().join('/') + (s.length > 10 && s.slice(11, 16) !== '00:00' ? ' alle ' + s.slice(11, 16) : '') : '';
+function esitoBadge(a){
+  const x = a.esito; if (!x) return '';
+  if (x.s === 'aggiudicata') return `<span class="badge b-agg"${x.f ? ` title="Letto su ${esc(x.f)}"` : ''}>Aggiudicata${x.p ? ' ' + euro(x.p) : ''}</span>`;
+  if (x.s === 'deserta') return `<span class="badge b-des">Deserta${x.nuovo ? ' · torna all\'asta' : ''}</span>`;
+  if (x.s === 'sospesa') return '<span class="badge b-chiusa">Sospesa</span>';
+  if (x.s === 'non_trovato') return '<span class="badge b-chiusa">Esito non pubblicato</span>';
+  return '<span class="badge b-chiusa">Esito in attesa</span>';
+}
+function esitoHtml(a){
+  const x = a.esito; if (!x) return '';
+  let h;
+  if (x.s === 'aggiudicata') {
+    const pct = x.p && a.prezzo_base ? Math.round((x.p / a.prezzo_base - 1) * 100) : null;
+    h = `<h3 class="aih">Aggiudicata${x.prov ? ' in via provvisoria' : ''}</h3><p class="aip">${x.p ? `Prezzo di aggiudicazione <b>${euro(x.p)}</b>${pct != null ? ` (${pct > 0 ? '+' : pct < 0 ? '−' : '±'}${Math.abs(pct)}% sul prezzo base)` : ''}` : 'Il portale non indica ancora il prezzo: il monitor continua a controllare.'}${x.d ? `<br>Aggiudicata il ${dataIt(x.d)}` : ''}</p>`;
+  } else if (x.s === 'deserta') {
+    h = `<h3 class="aih">Deserta</h3><p class="aip">Non è stata aggiudicata.${x.nuovo ? `<br>Torna all'asta il ${dataIt(x.nuovo.scadenza)}${x.nuovo.prezzo_base ? ' a ' + euro(x.nuovo.prezzo_base) : ''}: <a href="${esc(x.nuovo.url)}" target="_blank" rel="noopener">apri il nuovo tentativo</a>` : ''}</p>`;
+  } else if (x.s === 'sospesa') h = '<h3 class="aih">Sospesa o revocata</h3><p class="aip">Secondo il portale del gestore della vendita.</p>';
+  else if (x.s === 'non_trovato') h = '<h3 class="aih">Esito non pubblicato</h3><p class="aip">Il gestore non l\'ha pubblicato: puoi chiederlo al delegato o al curatore indicato nella scheda.</p>';
+  else if (x.b) h = '<h3 class="aih">Esito da guardare sulla scheda</h3><p class="aip">Il sito del gestore non consente la lettura automatica: il monitor ti avvisa solo se il lotto torna all\'asta (cioè se è andato deserto).</p>';
+  else h = `<h3 class="aih">Esito in attesa</h3><p class="aip">Il monitor ricontrolla il portale del gestore${x.n ? ` (finora ${x.n} ${x.n === 1 ? 'volta' : 'volte'})` : ''}${x.pr ? `, prossimo controllo il ${dataIt(x.pr)}` : ''}. Appena l'esito è pubblicato ti arriva un messaggio su Telegram.</p>`;
+  if (x.u && x.s !== 'deserta') h += `<p class="aip"><a href="${esc(x.u)}" target="_blank" rel="noopener">Vedi su ${esc(x.f || 'portale')}</a>${x.il ? ' · letto il ' + dataIt(x.il) : ''}</p>`;
+  return `<div class="psec">${h}</div>`;
+}
 function metaHtml(a){
   const sa = stati[a.id];
-  return `<div class="meta">${(a.lista || []).map(n => `<span class="badge b-lista">★ ${esc(n)}</span>`).join('')}${a.occasione ? `<span class="badge b-occ" title="${esc(a.occasione.motivi.join(' · '))}">${BOLT}Occasione</span>` : ''}${a.chiusa ? `<span class="badge b-chiusa">Chiusa ${esc(whenText(a.scadenza))}</span>` : ''}${sa ? `<span class="badge st-${sa}">${STATO_LBL[sa]}</span>` : ''}${maxv[a.id] ? `<span class="badge b-max">max ${euro(maxv[a.id])}</span>` : ''}<span class="cat" style="color:${CAT_COL[a.categoria]}">${svg(a.categoria)}<span style="color:var(--ink2)">${esc(DATA.categorie[a.categoria] || a.categoria)}</span></span>
+  return `<div class="meta">${(a.lista || []).map(n => `<span class="badge b-lista">★ ${esc(n)}</span>`).join('')}${a.occasione ? `<span class="badge b-occ" title="${esc(a.occasione.motivi.join(' · '))}">${BOLT}Occasione</span>` : ''}${a.chiusa ? `<span class="badge b-chiusa">Chiusa ${esc(whenText(a.scadenza))}</span>` : ''}${esitoBadge(a)}${sa ? `<span class="badge st-${sa}">${STATO_LBL[sa]}</span>` : ''}${maxv[a.id] ? `<span class="badge b-max">max ${euro(maxv[a.id])}</span>` : ''}<span class="cat" style="color:${CAT_COL[a.categoria]}">${svg(a.categoria)}<span style="color:var(--ink2)">${esc(DATA.categorie[a.categoria] || a.categoria)}</span></span>
     ${isNew(a) ? '<span class="badge b-new">nuova</span>' : ''}<span class="badge b-src">${esc(a.fonte)}${gestore(a) ? ` › ${esc(gestore(a).nome)}` : ''}</span>
     ${(a.parole||[]).slice(0,4).map(p => `<span class="kw">${esc(p)}</span>`).join('')}</div>`;
 }
@@ -947,6 +973,7 @@ function openPanel(id){
     <div class="pbody">
       <div class="pcount ${c.cls}"><span class="big">${c.big}</span><span class="lbl"><b>${c.unit}</b>${whenText(a.scadenza)}</span></div>
       ${a.immagine ? `<img class="pimg" referrerpolicy="no-referrer" src="${esc(a.immagine)}" alt="" onerror="this.remove()">` : ''}
+      ${esitoHtml(a)}
       ${a.occasione ? `<div class="psec occbox"><h3>${BOLT}Perché è un'occasione</h3><ul>${a.occasione.motivi.map(m => `<li>${esc(m)}</li>`).join('')}</ul></div>` : ''}
       <div class="psec">${metaHtml(a)}<h2 style="margin-top:8px">${esc(a.titolo)}</h2>${a.descrizione && a.descrizione !== a.titolo ? `<p>${esc(a.descrizione)}</p>` : ''}</div>
       <div class="psec"><dl class="facts">${facts.map(([k,v,h]) => `<div class="${h?'hero':''}"><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></div>
@@ -1073,8 +1100,8 @@ async function mostraArchivio(a){
     .filter(([n]) => n >= Math.min(2, pa.size)).sort((p, q) => q[0] - p[0] || q[1].d.localeCompare(p[1].d)).slice(0, 6).map(p => p[1]);
   if (!simili.length) { box.innerHTML = '<h3 class="aih">Già visti in passato</h3><p class="aip">Nessun lotto simile tra quelli chiusi che il monitor ha visto finora. L\'archivio cresce ogni giorno.</p>'; return; }
   box.innerHTML = `<h3 class="aih">Già visti in passato</h3>
-    <p class="aip">Lotti simili chiusi. Il PVP non pubblica i prezzi di aggiudicazione: "tornato all'asta" vuol dire che è andato deserto, "non più rivisto" che probabilmente è stato venduto.</p>
-    <ul class="arch">${simili.map(x => `<li><span class="tt" style="color:var(--ink);font-size:13.5px;text-align:left" title="${esc(x.t)}">${esc(x.t)}</span><span>${x.p ? euro(x.p) : '—'} · ${esc(x.d.split('-').reverse().join('/'))}<br>${x.e === 'deserta' ? 'tornato all\'asta' : 'non più rivisto'}${x.luogo ? ' · ' + esc(x.luogo) : ''}</span></li>`).join('')}</ul>`;
+    <p class="aip">Lotti simili chiusi. Il PVP non pubblica i prezzi di aggiudicazione: per le aste che seguivi il monitor li legge sul portale del gestore; per le altre "tornato all'asta" vuol dire che è andato deserto, "non più rivisto" che probabilmente è stato venduto.</p>
+    <ul class="arch">${simili.map(x => `<li><span class="tt" style="color:var(--ink);font-size:13.5px;text-align:left" title="${esc(x.t)}">${esc(x.t)}</span><span>${x.p ? euro(x.p) : '—'} · ${esc(x.d.split('-').reverse().join('/'))}<br>${x.e === 'aggiudicata' ? 'aggiudicato' + (x.pa ? ' a ' + euro(x.pa) : '') : x.e === 'deserta' ? 'tornato all\'asta' : 'non più rivisto'}${x.luogo ? ' · ' + esc(x.luogo) : ''}</span></li>`).join('')}</ul>`;
 }
 function aiPrompt(a){
   const r = [];
