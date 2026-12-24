@@ -146,7 +146,7 @@ aside{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;paddi
 .stub::before,.stub::after{content:"";position:absolute;right:-7px;width:12px;height:12px;border-radius:50%;background:var(--paper)}
 .stub::before{top:-6px} .stub::after{bottom:-6px}
 .stub .big{font-size:30px;line-height:1;font-weight:800;font-variation-settings:"wdth" 112}
-.stub .unit{font-size:12px;font-weight:600}
+.stub .unit{text-align:center;font-size:12px;font-weight:600}
 .stub .when{font-size:11.5px;opacity:.85;text-align:center;line-height:1.2;margin-top:3px}
 .u-red{background:var(--red-soft);color:var(--red)}
 .u-amber{background:var(--amber-soft);color:var(--amber)}
@@ -374,7 +374,7 @@ textarea{width:100%;min-height:92px;border-radius:var(--r);border:1px solid var(
 </header>
 
 <section class="railwrap" aria-labelledby="railtitle">
-  <div class="railhead"><h2 id="railtitle">Chiusure nei prossimi 60 giorni</h2><span id="railhint">Tocca un giorno per vedere solo quelle aste</span></div>
+  <div class="railhead"><h2 id="railtitle">Scadenze nei prossimi 60 giorni</h2><span id="railhint">Tocca un giorno per vedere solo quelle aste</span></div>
   <div class="railbox">
     <button class="railnav l" id="railL" aria-label="Giorni precedenti" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M15 5l-7 7 7 7"/></svg></button>
     <div class="rail" id="rail" role="group" aria-label="Aste per giorno di chiusura"></div>
@@ -487,7 +487,7 @@ const PIN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-w
 const STAR = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3l2.7 5.6 6.1.8-4.5 4.3 1.1 6.1L12 17l-5.4 2.8 1.1-6.1-4.5-4.3 6.1-.8z"/></svg>';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const euro = v => v == null ? null : '€ ' + Math.round(v).toLocaleString('it-IT');
+const euro = v => v == null ? null : '€ ' + Math.round(v).toLocaleString('it-IT', {useGrouping:'always'});
 const parseD = s => s ? new Date(s.length <= 10 ? s + 'T12:00' : s) : null;
 const dayKey = d => d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
 const GG = ['dom','lun','mar','mer','gio','ven','sab'];
@@ -509,6 +509,16 @@ function whenText(s){
   const d = parseD(s); if (!d) return 'data da verificare';
   return `${GG[d.getDay()]} ${d.getDate()} ${MM[d.getMonth()]}` + (s.length > 10 ? ` ${s.slice(11,16)}` : '');
 }
+/* limite per muoversi: il termine per presentare l'offerta (sul PVP di solito il giorno prima), altrimenti la vendita */
+const limite = a => a.termine && (!a.scadenza || a.termine <= a.scadenza) ? a.termine : a.scadenza;
+const ritirata = a => !!(a.ritiro && a.ritiro.n >= 2);
+function conto(a){
+  const c = countdown(limite(a));
+  if (ritirata(a)) return Object.assign(c, {big:'⛔', unit:'ritirata', cls:'u-past'});
+  if (c.h < 0 && a.termine && parseD(a.scadenza) > Date.now()) c.unit = 'offerte chiuse';
+  return c;
+}
+const quando = a => (limite(a) && limite(a) === a.termine ? 'offerte entro ' : '') + whenText(limite(a));
 const place = a => { const p = [a.citta, a.provincia && a.provincia !== a.citta ? a.provincia : '', a.regione].filter(Boolean); return [...new Set(p)].join(', '); };
 const isNew = a => a.visto_il && (Date.now() - parseD(a.visto_il)) < 864e5;
 
@@ -712,7 +722,11 @@ async function load(){
       for (;;) {
         if (!PW) { const r = await chiediPassword(errore); PW = r.pw; if (r.ricorda) store.set('aste.pw', PW); else try { localStorage.removeItem('aste.pw'); } catch(_) {} }
         try { DATA = await scaricaDati('aste'); break; }
-        catch(e) { PW = ''; try { localStorage.removeItem('aste.pw'); } catch(_) {} errore = 'Password sbagliata, riprova.'; }
+        catch(e) {
+          // solo se la decifratura fallisce la password è sbagliata: un errore di rete non deve cancellarla
+          if (e.name !== 'OperationError') throw e;
+          PW = ''; try { localStorage.removeItem('aste.pw'); } catch(_) {} errore = 'Password sbagliata, riprova.';
+        }
       }
       $('#lock').hidden = true;
     } else {
@@ -720,15 +734,29 @@ async function load(){
     }
   } catch(e) {
     $('#health').textContent = '';
-    $('#results').innerHTML = '<div class="empty"><b>Nessun dato ancora</b>Il primo controllo dei portali non è finito. Ricarica la pagina tra qualche minuto.</div>';
+    $('#lock').hidden = true;
+    $('#results').innerHTML = e.message === 'assenti'
+      ? '<div class="empty"><b>Nessun dato ancora</b>Il primo controllo dei portali non è finito. Ricarica la pagina tra qualche minuto.</div>'
+      : '<div class="empty"><b>Non riesco a scaricare i dati</b>Controlla la connessione e ricarica la pagina.</div>';
     return;
   }
+  prepara();
+}
+let caricato = 0, ricarico = false;
+// pagina lasciata aperta: quando ci torni, se i dati hanno più di 10 minuti si riscaricano (non mentre leggi una scheda)
+async function ricarica(){
+  if (!DATA || ricarico || current || Date.now() - caricato < 6e5) return;
+  ricarico = true;
+  try { const d = await scaricaDati('aste'); if (!current) { DATA = d; ARCH = null; prepara(); } } catch(e) {} finally { ricarico = false; }
+}
+function prepara(){
+  caricato = Date.now();
   const ieri = Date.now() - 2*36e5;
   ALIAS = DATA.alias || {};
   applicaAlias();
   CHIUSE = (DATA.aste || []).filter(a => a.chiusa);
-  ASTE = (DATA.aste || []).filter(a => { if (a.chiusa) return false; const d = parseD(a.scadenza); return !d || d.getTime() > ieri || seguitaD(a.id); });
-  tutte().forEach(a => { if (!a.prezzo_base) a.prezzo_base = null; if (!a.offerta_minima) a.offerta_minima = null; if (!a.rialzo_minimo) a.rialzo_minimo = null; a._t = (a.titolo + ' ' + (a.descrizione||'') + ' ' + place(a) + ' ' + (a.tribunale||'') + ' ' + (a.categoria_portale||'')).toLowerCase(); a._d = a.scadenza ? dayKey(parseD(a.scadenza)) : ''; });
+  ASTE = (DATA.aste || []).filter(a => { if (a.chiusa) return false; const d = parseD(limite(a)); return !d || d.getTime() > ieri || seguitaD(a.id); });
+  tutte().forEach(a => { if (!a.prezzo_base) a.prezzo_base = null; if (!a.offerta_minima) a.offerta_minima = null; if (!a.rialzo_minimo) a.rialzo_minimo = null; a._t = (a.titolo + ' ' + (a.descrizione||'') + ' ' + place(a) + ' ' + (a.tribunale||'') + ' ' + (a.categoria_portale||'')).toLowerCase(); a._l = limite(a); a._d = a._l ? dayKey(parseD(a._l)) : ''; });
   renderHealth(); buildSide(); syncControls(); render();
   if (TOKEN) scaricaUtente(); else syncStato('', 'Solo questo dispositivo');
 }
@@ -740,7 +768,8 @@ function renderHealth(){
   const agoTxt = ago < 60 ? `${Math.max(ago,1)} min fa` : ago < 1440 ? `${Math.round(ago/60)} ore fa` : upd.toLocaleDateString('it-IT');
   $('#health').innerHTML = `<span>Aggiornato ${agoTxt}</span>` + fonti.map(([k,v]) =>
     `<span class="src-dot${v.ok ? '' : ' ko'}" title="${esc(v.ok ? (v.letti + ' lotti letti') : v.errore)}"><i></i>${esc(k)}</span>`).join('');
-  $('#alerts').innerHTML = fonti.filter(([,v]) => !v.ok).map(([k,v]) =>
+  const vecchi = ago > 240 ? `<div class="alert"><b>Dati di ${ago < 2880 ? Math.round(ago/60) + ' ore' : Math.round(ago/1440) + ' giorni'} fa.</b> Il monitor dovrebbe girare ogni ora: scrivi /aggiorna al bot e controlla il campanello su Cloudflare.</div>` : '';
+  $('#alerts').innerHTML = vecchi + fonti.filter(([,v]) => !v.ok).map(([k,v]) =>
     `<div class="alert"><b>${esc(k)}</b>: ${esc(v.errore)}</div>`).join('');
 }
 
@@ -797,7 +826,7 @@ function filtered(skipDay){
     const sa = stati[a.id];
     if (st.stati.length) { if (!st.stati.includes(sa)) return false; }
     else if (sa === 'scartata') return false;
-    if (!chiuse && Q.has('urgenti')) { const d = parseD(a.scadenza); if (!d || d - now > 48*36e5 || d < now) return false; }
+    if (!chiuse && Q.has('urgenti')) { const d = parseD(a._l || a.scadenza); if (!d || d - now > 48*36e5 || d < now) return false; }
     if (!skipDay && st.day && a._d !== st.day) return false;
     for (const w of words) if (!a._t.includes(w)) return false;
     return true;
@@ -809,10 +838,10 @@ function sortList(list){
   return list.sort((a,b) =>
     s === 'nuove' ? (b.visto_il||'').localeCompare(a.visto_il||'') || (b.pubblicata||'').localeCompare(a.pubblicata||'') :
     s === 'vicine' ? (a.km ?? 1e9) - (b.km ?? 1e9) :
-    s === 'occasioni' ? ((b.occasione ? b.occasione.punti : 0) - (a.occasione ? a.occasione.punti : 0)) || (a.scadenza || '9999').localeCompare(b.scadenza || '9999') :
+    s === 'occasioni' ? ((b.occasione ? b.occasione.punti : 0) - (a.occasione ? a.occasione.punti : 0)) || (a._l || '9999').localeCompare(b._l || '9999') :
     s === 'prezzo' ? (a.prezzo_base ?? 1e12) - (b.prezzo_base ?? 1e12) :
     s === 'prezzo_desc' ? (b.prezzo_base ?? -1) - (a.prezzo_base ?? -1) :
-    (a.scadenza || '9999').localeCompare(b.scadenza || '9999'));
+    (a._l || '9999').localeCompare(b._l || '9999'));
 }
 
 function renderRail(base){
@@ -866,14 +895,14 @@ function esitoHtml(a){
 }
 function metaHtml(a){
   const sa = stati[a.id];
-  return `<div class="meta">${(a.lista || []).map(n => `<span class="badge b-lista">★ ${esc(n)}</span>`).join('')}${a.occasione ? `<span class="badge b-occ" title="${esc(a.occasione.motivi.join(' · '))}">${BOLT}Occasione</span>` : ''}${a.chiusa ? `<span class="badge b-chiusa">Chiusa ${esc(whenText(a.scadenza))}</span>` : ''}${esitoBadge(a)}${sa ? `<span class="badge st-${sa}">${STATO_LBL[sa]}</span>` : ''}${maxv[a.id] ? `<span class="badge b-max">max ${euro(maxv[a.id])}</span>` : ''}<span class="cat" style="color:${CAT_COL[a.categoria]}">${svg(a.categoria)}<span style="color:var(--ink2)">${esc(DATA.categorie[a.categoria] || a.categoria)}</span></span>
+  return `<div class="meta">${(a.lista || []).map(n => `<span class="badge b-lista">★ ${esc(n)}</span>`).join('')}${a.occasione ? `<span class="badge b-occ" title="${esc(a.occasione.motivi.join(' · '))}">${BOLT}Occasione</span>` : ''}${ritirata(a) ? '<span class="badge b-des">Ritirata dal PVP</span>' : ''}${a.chiusa ? `<span class="badge b-chiusa">Chiusa ${esc(whenText(a.scadenza))}</span>` : ''}${esitoBadge(a)}${sa ? `<span class="badge st-${sa}">${STATO_LBL[sa]}</span>` : ''}${maxv[a.id] ? `<span class="badge b-max">max ${euro(maxv[a.id])}</span>` : ''}<span class="cat" style="color:${CAT_COL[a.categoria]}">${svg(a.categoria)}<span style="color:var(--ink2)">${esc(DATA.categorie[a.categoria] || a.categoria)}</span></span>
     ${isNew(a) ? '<span class="badge b-new">nuova</span>' : ''}<span class="badge b-src">${esc(a.fonte)}${gestore(a) ? ` › ${esc(gestore(a).nome)}` : ''}</span>
     ${(a.parole||[]).slice(0,4).map(p => `<span class="kw">${esc(p)}</span>`).join('')}</div>`;
 }
 function ticket(a){
-  const c = countdown(a.scadenza), fav = !!favs[a.id], pl = place(a) || a.tribunale || '';
+  const c = conto(a), fav = !!favs[a.id], pl = place(a) || a.tribunale || '';
   return `<article class="ticket${fav?' fav':''}" data-id="${esc(a.id)}" tabindex="0">
-    <div class="stub ${c.cls}"><span class="big">${c.big}</span><span class="unit">${c.unit}</span><span class="when">${whenText(a.scadenza)}</span></div>
+    <div class="stub ${c.cls}"><span class="big">${c.big}</span><span class="unit">${c.unit}</span><span class="when">${quando(a)}</span></div>
     <div class="body">${metaHtml(a)}<h3 class="ttl">${esc(a.titolo)}</h3>
       ${pl || a.km != null ? `<div class="place">${PIN}<span>${a.km != null ? `<b class="km">${a.km} km</b> · ` : ''}${esc(pl)}</span></div>` : ''}
       ${notes[a.id] ? `<div class="notep">${esc(notes[a.id])}</div>` : ''}</div>
@@ -882,12 +911,12 @@ function ticket(a){
   </article>`;
 }
 function card(a){
-  const c = countdown(a.scadenza), fav = !!favs[a.id], pl = place(a) || a.tribunale || '';
+  const c = conto(a), fav = !!favs[a.id], pl = place(a) || a.tribunale || '';
   return `<article class="card${fav?' fav':''}" data-id="${esc(a.id)}" tabindex="0">
     <div class="pic${a.immagine ? ' has' : ''}" style="color:${CAT_COL[a.categoria]}">${svg(a.categoria)}${a.immagine ? `<img loading="lazy" decoding="async" referrerpolicy="no-referrer" src="${esc(a.immagine)}" alt="" onerror="this.parentNode.classList.remove('has');this.remove()">` : ''}
       <span class="cd ${c.cls}">${c.big} ${c.unit}</span></div>
     <div class="body">${metaHtml(a)}<h3 class="ttl">${esc(a.titolo)}</h3>${pl || a.km != null ? `<div class="place">${PIN}<span>${a.km != null ? `<b class="km">${a.km} km</b> · ` : ''}${esc(pl)}</span></div>` : ''}</div>
-    <div class="foot"><div class="price" style="padding:0;align-items:flex-start;text-align:left;min-width:0">${priceHtml(a)}</div><span class="place" style="font-size:12px">${whenText(a.scadenza)}</span></div>
+    <div class="foot"><div class="price" style="padding:0;align-items:flex-start;text-align:left;min-width:0">${priceHtml(a)}</div><span class="place" style="font-size:12px">${quando(a)}</span></div>
     <button class="star" data-fav="${esc(a.id)}" aria-pressed="${fav}" aria-label="Segui quest'asta">${STAR}</button>
   </article>`;
 }
@@ -916,9 +945,9 @@ function render(){
                         : sortList(st.day ? noDay.filter(a => a._d === st.day) : noDay);
   const now = Date.now();
   $('#cNew').textContent = ASTE.filter(isNew).length.toLocaleString('it-IT');
-  $('#cUrg').textContent = ASTE.filter(a => { const d = parseD(a.scadenza); return d && d > now && d - now <= 48*36e5; }).length.toLocaleString('it-IT');
+  $('#cUrg').textContent = ASTE.filter(a => { const d = parseD(a._l); return d && d > now && d - now <= 48*36e5; }).length.toLocaleString('it-IT');
   $('#cLista').textContent = ASTE.filter(a => a.lista && a.lista.length).length.toLocaleString('it-IT');
-  $('#cOcc').textContent = ASTE.filter(a => a.occasione && (!a.scadenza || parseD(a.scadenza) > now)).length.toLocaleString('it-IT');
+  $('#cOcc').textContent = ASTE.filter(a => a.occasione && (!a._l || parseD(a._l) > now)).length.toLocaleString('it-IT');
   $('#cKw').textContent = ASTE.filter(a => a.parole && a.parole.length).length.toLocaleString('it-IT');
   $('#cFav').textContent = ASTE.filter(a => seguitaD(a.id)).length;
   $('#cChi').textContent = CHIUSE.length; $('#pChi').hidden = !CHIUSE.length && !inChiuse;
@@ -951,7 +980,7 @@ function save(debounce){
 function openPanel(id){
   const a = trova(id); if (!a) return;
   current = a;
-  const c = countdown(a.scadenza), fav = !!favs[a.id];
+  const c = conto(a), fav = !!favs[a.id];
   const facts = [
     ['Perché interessa', a.perche ? a.perche.join(' · ') : null],
     ['Prezzo base', euro(a.prezzo_base), true],
@@ -960,7 +989,9 @@ function openPanel(id){
     ['Ribasso', a.ribasso_pct ? `−${a.ribasso_pct}%` : null],
     ['Valore di stima', a.stima ? euro(a.stima) + (a.sconto_stima != null ? ` · offerta minima ${a.sconto_stima >= 0 ? '−' : '+'}${Math.abs(a.sconto_stima)}%` : '') : null],
     ['Valore metallo', a.stima_oro ? `≈ ${euro(a.stima_oro.valore)} · ${a.stima_oro.dettaglio}` : null],
-    ['Chiusura', whenText(a.scadenza)],
+    ['Offerte entro', a.termine ? whenText(a.termine) : null, !!a.termine],
+    [a.termine ? 'Vendita' : 'Chiusura', whenText(a.scadenza)],
+    ['Cauzione indicata', euro(a.cauzione)],
     ['Dove', (place(a) || '') + (a.km != null ? ` · ${a.km} km da casa` : '') || null],
     ['Procedura', [a.tribunale, a.procedura ? 'n. ' + a.procedura : ''].filter(Boolean).join(' ') || null],
     ['Lotto', a.lotto],
@@ -971,7 +1002,8 @@ function openPanel(id){
     <div class="phead"><span class="badge b-src">${esc(a.fonte)}</span>${isNew(a) ? '<span class="badge b-new">nuova</span>' : ''}<span class="sp"></span>
       <button class="iconbtn" id="pclose" aria-label="Chiudi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <div class="pbody">
-      <div class="pcount ${c.cls}"><span class="big">${c.big}</span><span class="lbl"><b>${c.unit}</b>${whenText(a.scadenza)}</span></div>
+      <div class="pcount ${c.cls}"><span class="big">${c.big}</span><span class="lbl"><b>${c.unit}</b>${quando(a)}</span></div>
+      ${ritirata(a) ? '<div class="alert"><b>Annuncio ritirato dal PVP.</b> La scheda non è più pubblica: di solito la vendita è stata sospesa, revocata o va ripubblicata. Senti il delegato o il custode prima di muoverti.</div>' : ''}
       ${a.immagine ? `<img class="pimg" referrerpolicy="no-referrer" src="${esc(a.immagine)}" alt="" onerror="this.remove()">` : ''}
       ${esitoHtml(a)}
       ${a.occasione ? `<div class="psec occbox"><h3>${BOLT}Perché è un'occasione</h3><ul>${a.occasione.motivi.map(m => `<li>${esc(m)}</li>`).join('')}</ul></div>` : ''}
@@ -1044,7 +1076,8 @@ function shareText(a, noLink){
   const r = [a.titolo];
   if (a.prezzo_base != null) r.push('Prezzo base ' + euro(a.prezzo_base) + (a.offerta_minima && a.offerta_minima !== a.prezzo_base ? ' (offerta minima ' + euro(a.offerta_minima) + ')' : ''));
   else if (a.ribasso_pct) r.push('Ribasso ' + a.ribasso_pct + '%');
-  r.push('Chiude ' + whenText(a.scadenza));
+  if (a.termine) r.push('Offerte entro ' + whenText(a.termine));
+  r.push((a.termine ? 'Vendita ' : 'Chiude ') + whenText(a.scadenza));
   if (place(a)) r.push(place(a));
   if (a.occasione) r.push('Occasione: ' + a.occasione.motivi.join('; '));
   if (a.lista && a.lista.length) r.push('Nella lista: ' + a.lista.join(', '));
@@ -1117,7 +1150,9 @@ function aiPrompt(a){
   if (a.offerta_minima) r.push("Offerta minima: " + euro(a.offerta_minima));
   if (a.rialzo_minimo) r.push("Rilancio minimo: " + euro(a.rialzo_minimo));
   if (a.ribasso_pct) r.push("Ribasso attuale: " + a.ribasso_pct + "%");
-  if (a.scadenza) r.push("Chiusura: " + whenText(a.scadenza));
+  if (a.termine) r.push("Termine per le offerte: " + whenText(a.termine));
+  if (a.scadenza) r.push((a.termine ? "Vendita: " : "Chiusura: ") + whenText(a.scadenza));
+  if (a.stima) r.push("Valore di stima del perito: " + euro(a.stima));
   if (place(a)) r.push("Luogo: " + place(a));
   if (a.tribunale) r.push("Procedura: " + a.tribunale + (a.procedura ? " n. " + a.procedura : ""));
   if (a.lotto) r.push("Lotto n.: " + a.lotto);
@@ -1133,14 +1168,14 @@ async function copyPrompt(){
 function closePanel(){ $('#panel').classList.remove('on'); $('#scrim').classList.remove('on'); if (current) { current = null; render(); } }
 
 function ics(a){
-  const d = parseD(a.scadenza); if (!d) return toast('Data di chiusura non disponibile');
+  const d = parseD(limite(a)); if (!d) return toast('Data di chiusura non disponibile');
   const pad = n => String(n).padStart(2,'0');
   const f = x => `${x.getFullYear()}${pad(x.getMonth()+1)}${pad(x.getDate())}T${pad(x.getHours())}${pad(x.getMinutes())}00`;
   const start = new Date(d.getTime() - 60*6e4);
   const txt = s => String(s||'').replace(/[\\,;]/g, m => '\\' + m).replace(/\n/g,'\\n');
   const body = ['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Aste//IT','BEGIN:VEVENT',
     'UID:' + a.id + '@aste', 'DTSTAMP:' + f(new Date()), 'DTSTART;TZID=Europe/Rome:' + f(start), 'DTEND;TZID=Europe/Rome:' + f(d),
-    'SUMMARY:' + txt('Chiude asta: ' + a.titolo.slice(0,80)), 'DESCRIPTION:' + txt(a.url + '\n' + (notes[a.id]||'')), 'URL:' + a.url,
+    'SUMMARY:' + txt((a.termine ? 'Termine offerte: ' : 'Chiude asta: ') + a.titolo.slice(0,80)), 'DESCRIPTION:' + txt(a.url + '\n' + (notes[a.id]||'')), 'URL:' + a.url,
     'BEGIN:VALARM','TRIGGER:-PT24H','ACTION:DISPLAY','DESCRIPTION:Asta in chiusura domani','END:VALARM',
     'BEGIN:VALARM','TRIGGER:-PT2H','ACTION:DISPLAY','DESCRIPTION:Asta in chiusura tra 2 ore','END:VALARM',
     'END:VEVENT','END:VCALENDAR'].join('\r\n');
@@ -1192,7 +1227,7 @@ $('#reset').addEventListener('click', () => { const v = st.vista, o = st.ordine;
 $('#more').addEventListener('click', () => { shown += 50; render(); });
 $('#results').addEventListener('click', e => {
   const f = e.target.closest('[data-fav]');
-  if (f) { e.stopPropagation(); const on = toggleFav(f.dataset.fav); f.setAttribute('aria-pressed', on); f.closest('[data-id]').classList.toggle('fav', on); toast(on ? 'Asta aggiunta a quelle che segui' : 'Non segui più quest\'asta'); $('#cFav').textContent = Object.keys(favs).length; return; }
+  if (f) { e.stopPropagation(); const on = toggleFav(f.dataset.fav); f.setAttribute('aria-pressed', on); f.closest('[data-id]').classList.toggle('fav', on); toast(on ? 'Asta aggiunta a quelle che segui' : 'Non segui più quest\'asta'); $('#cFav').textContent = ASTE.filter(a => seguitaD(a.id)).length; return; }
   const t = e.target.closest('[data-id]'); if (t) openPanel(t.dataset.id);
 });
 $('#results').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('[data-id]')) openPanel(e.target.dataset.id); });
@@ -1238,7 +1273,7 @@ $('#syncform').addEventListener('submit', async e => {
   $('#syncmsg').textContent = 'Provo a collegarmi…'; await sincronizza();
   if ($('#syncbtn').classList.contains('ok')) { $('#syncdlg').hidden = true; toast('Sincronizzazione attiva'); } else $('#syncmsg').textContent = 'Non riesco a collegarmi: controlla il token e i permessi (Contents: Read and write).';
 });
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && TOKEN) scaricaUtente(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') return; if (TOKEN) scaricaUtente(); ricarica(); });
 $('#theme').addEventListener('click', () => {
   const cur = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
   const nx = cur === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = nx; store.set('tema', nx);

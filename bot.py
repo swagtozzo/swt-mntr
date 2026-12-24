@@ -32,8 +32,9 @@ import base64
 import hashlib
 import time
 
-from cifra import cifra, decifra, e_cifrato
+from cifra import cifra, decifra
 import esiti
+import extra
 import utente as U
 
 ROOT = Path(__file__).resolve().parent
@@ -101,6 +102,21 @@ def rilancia_monitor():
     if GH_TOKEN and REPO:
         r = _gh("POST", "actions/workflows/monitor.yml/dispatches", json={"ref": RAMO})
         print("Monitor rilanciato" if r.status_code == 204 else f"Rilancio monitor fallito: {r.status_code} {r.text[:200]}")
+
+
+def monitor_fermo(minuti: int = 75) -> bool:
+    """True se l'ultimo giro del monitor è partito da più di `minuti`: GitHub salta spesso i giri programmati."""
+    if not (GH_TOKEN and REPO):
+        return False
+    try:
+        r = _gh("GET", "actions/workflows/monitor.yml/runs", params={"per_page": 1, "branch": RAMO})
+        giri = r.json().get("workflow_runs") or []
+        if not r.ok or not giri or giri[0].get("status") != "completed":
+            return False
+        quando = dt.datetime.fromisoformat(giri[0]["created_at"].replace("Z", "+00:00"))
+        return (dt.datetime.now(dt.timezone.utc) - quando).total_seconds() > minuti * 60
+    except (requests.RequestException, ValueError, KeyError, AttributeError):
+        return False
 
 
 def dati_dashboard() -> dict:
@@ -406,16 +422,75 @@ COMANDI = [
 
 
 def tg(metodo, **dati):
-    r = requests.post(f"{API}/{metodo}", data=dati, timeout=30)
-    try:
-        return r.json()
-    except ValueError:
-        return {"ok": False}
+    """Una chiamata a Telegram che non solleva: riprova su rete caduta, 429 e 5xx (senza scrivere token o ID nei log)."""
+    j = {"ok": False}
+    for i in range(3):
+        try:
+            r = requests.post(f"{API}/{metodo}", data=dati, timeout=30)
+            j = r.json()
+        except requests.RequestException as ex:
+            print(f"Telegram {metodo}: {type(ex).__name__}, riprovo")
+            time.sleep(1 + 2 * i)
+            continue
+        except ValueError:
+            time.sleep(1 + 2 * i)
+            continue
+        if j.get("ok"):
+            return j
+        cod = j.get("error_code")
+        if cod == 429:
+            time.sleep(min(int((j.get("parameters") or {}).get("retry_after", 3)), 30) + 1)
+        elif not isinstance(cod, int) or cod < 500:
+            descr = str(j.get("description") or "")
+            if "not modified" not in descr:         # stessa tastiera di prima: non è un errore
+                print(f"Telegram {metodo}: {cod} {descr[:150]}")
+            return j
+    return j
+
+
+def a_pezzi(testo: str, massimo: int = 3800) -> list:
+    """Divide un messaggio lungo tra una riga e l'altra: tagliandolo a metà di un tag (<b>, <a href…>)
+    Telegram rifiutava il pezzo e quella parte della risposta non arrivava."""
+    pezzi, cur = [], ""
+    for riga in testo.split("\n"):
+        while len(riga) > massimo:                   # una riga sola più lunga del limite: senza formattazione
+            nuda = html.unescape(re.sub(r"<[^>]+>", "", riga))
+            if cur:
+                pezzi.append(cur)
+                cur = ""
+            taglio = massimo // 6                # "&" diventa "&amp;": così resta sempre sotto il limite
+            pezzi.append(e(nuda[:taglio]))
+            riga = e(nuda[taglio:])
+        if cur and len(cur) + 1 + len(riga) > massimo:
+            pezzi.append(cur)
+            cur = riga
+        else:
+            cur = cur + "\n" + riga if cur else riga
+    if cur.strip():
+        pezzi.append(cur)
+    return pezzi
 
 
 def rispondi(testo):
-    for i in range(0, len(testo), 3800):
-        tg("sendMessage", chat_id=CHAT, text=testo[i:i + 3800], parse_mode="HTML", disable_web_page_preview="true")
+    for p in a_pezzi(testo):
+        r = tg("sendMessage", chat_id=CHAT, text=p, parse_mode="HTML", disable_web_page_preview="true")
+        if r.get("error_code") == 400:               # formato rifiutato: meglio il testo semplice che niente
+            tg("sendMessage", chat_id=CHAT, text=html.unescape(re.sub(r"<[^>]+>", "", p)), disable_web_page_preview="true")
+
+
+def leggi_importo(s: str) -> int:
+    """"12000", "12.000", "12.000,50", "12000.50", "12k", "12mila", "€ 1.500" -> euro interi.
+    ValueError se non c'è un numero. (Prima "12000.50" diventava 1.200.050.)"""
+    s = (s or "").strip().lower()
+    if re.fullmatch(r"[€\s]*0+(?:[.,]0+)?[€\s]*", s):
+        return 0
+    m = re.search(r"\d[\d.,\s]*", s)
+    v = esiti.importo(re.sub(r"\s", "", m.group(0))) if m else None
+    if v is None:
+        raise ValueError(s)
+    if re.match(r"\s*(?:k\b|mila\b)", s[m.end():]):
+        v *= 1000
+    return int(v)
 
 
 def e(s):
@@ -571,10 +646,14 @@ def esegui(cmd, arg, imp: Impostazioni, flag: dict, ut: "Utente" = None, msg: di
                 nome = e(titolo_asta(id_, ut))
                 out.append(f"\n{i}. " + (f"<a href=\"{e(link)}\">{nome}</a>" if link else f"<i>{nome}</i>") + " – chiusa o non più in dashboard")
             else:
-                g = next((p for p in a.get("portali") or [] if p.get("tipo") == "V"), None)
+                g = next((p for p in a.get("portali") or [] if p.get("tipo") == "V" and not p.get("generico")), None)
                 prezzo = euro(a["prezzo_base"]) if a.get("prezzo_base") else "prezzo nella scheda"
+                fine = extra.momento(a.get("scadenza"), fine_giornata=True)
+                quando = ("⛔ annuncio ritirato dal PVP" if extra.ritirata(a) else
+                          "🏁 chiusa il " + extra.data_breve(a.get("scadenza")) if a.get("chiusa") or (fine and fine <= ora_italia())
+                          else quando_chiude(a))
                 out.append(f"\n{i}. <a href=\"{e((g or {}).get('url') or a['url'])}\">{e(titolo_asta(id_, ut))}</a>\n"
-                           f"   {e(prezzo)} · {'🏁 chiusa il' if a.get('chiusa') else 'chiude'} {e((a.get('scadenza') or '?').replace('T', ' '))}")
+                           f"   {e(prezzo)} · {e(quando)}")
             if dettagli:
                 out.append("   " + e(" · ".join(dettagli)))
             if nt:
@@ -641,7 +720,7 @@ def esegui(cmd, arg, imp: Impostazioni, flag: dict, ut: "Utente" = None, msg: di
             mx = ut.massimo(id_)
             return f"Offerta massima su {e(titolo_asta(id_, ut))}: {e(euro(mx)) if mx else 'non impostata'}"
         try:
-            n = int(float(re.sub(r"[^\d.,]", "", testo).replace(".", "").replace(",", ".")))
+            n = leggi_importo(testo)
         except ValueError:
             return "Scrivi un numero, per esempio /max 12000 (0 = togli)."
         ut.imposta_max(id_, n or None)
@@ -665,8 +744,17 @@ def esegui(cmd, arg, imp: Impostazioni, flag: dict, ut: "Utente" = None, msg: di
         righe = []
         try:
             d = dati_dashboard() if DATI_URL else {}
-            righe.append(f"Ultimo controllo: <b>{e(d.get('aggiornato', '?').replace('T', ' '))}</b>")
-            righe.append(f"Aste in dashboard: <b>{len(d.get('aste', []))}</b>")
+            agg = extra.momento(d.get("aggiornato"))
+            ore = (ora_italia() - agg).total_seconds() / 3600 if agg else None
+            fa = "" if ore is None else f" ({round(ore * 60)} minuti fa)" if ore < 1.5 else f" ({round(ore)} ore fa)"
+            righe.append(f"Ultimo controllo: <b>{e((d.get('aggiornato') or '?').replace('T', ' '))}</b>{fa}")
+            if ore is not None and ore > 3:
+                righe.append("⚠️ I controlli dovrebbero partire ogni ora: verifica il campanello su Cloudflare (worker/LEGGIMI.md). "
+                             "Intanto /aggiorna ne avvia uno adesso.")
+            righe.append(f"Aste in dashboard: <b>{sum(1 for a in d.get('aste', []) if not a.get('chiusa'))}</b>")
+            coda = len((d.get("stato") or {}).get("coda_avvisi") or [])
+            if coda:
+                righe.append(f"Avvisi in coda per il prossimo controllo: <b>{coda}</b>")
             n_occ = sum(1 for a in d.get("aste", []) if a.get("occasione"))
             n_lis = sum(1 for a in d.get("aste", []) if a.get("lista"))
             righe.append(f"Occasioni: <b>{n_occ}</b> · nella tua lista: <b>{n_lis}</b>")
@@ -689,16 +777,21 @@ def esegui(cmd, arg, imp: Impostazioni, flag: dict, ut: "Utente" = None, msg: di
         except Exception:  # noqa: BLE001
             return "Dati della dashboard non raggiungibili in questo momento."
         parole = arg.lower().split()
-        trov = [a for a in d.get("aste", []) if all(p in (a.get("titolo", "") + " " + a.get("descrizione", "") + " " +
-                                                          a.get("citta", "") + " " + a.get("regione", "")).lower() for p in parole)]
-        trov.sort(key=lambda a: a.get("scadenza") or "9999")
+        adesso = ora_italia()
+
+        def aperta(a):
+            fine = extra.momento(a.get("scadenza"), fine_giornata=True)
+            return not a.get("chiusa") and not extra.ritirata(a) and (not fine or fine > adesso)
+        trov = [a for a in d.get("aste", []) if aperta(a) and
+                all(p in " ".join(str(a.get(k) or "") for k in ("titolo", "descrizione", "citta", "provincia", "regione")).lower() for p in parole)]
+        trov.sort(key=lambda a: extra.limite(a) or "9999")
         if not trov:
             return f"Nessuna asta attiva con «{e(arg)}»."
         out = [f"<b>{len(trov)}</b> aste con «{e(arg)}» (le prime 8 per chiusura):"]
         for a in trov[:8]:
-            g = next((p for p in a.get("portali") or [] if p.get("tipo") == "V"), None)
+            g = next((p for p in a.get("portali") or [] if p.get("tipo") == "V" and not p.get("generico")), None)
             prezzo = euro(a["prezzo_base"]) if a.get("prezzo_base") else (f"ribasso {a['ribasso_pct']}%" if a.get("ribasso_pct") else "prezzo nella scheda")
-            out.append(f"\n• <a href=\"{e(g['url'] if g else a['url'])}\">{e(a['titolo'][:90])}</a>\n  {e(prezzo)} · chiude {e((a.get('scadenza') or '?').replace('T', ' '))} · {e(a.get('citta') or a.get('regione') or '')}")
+            out.append(f"\n• <a href=\"{e(g['url'] if g else a['url'])}\">{e(a['titolo'][:90])}</a>\n  {e(prezzo)} · {e(quando_chiude(a))} · {e(a.get('citta') or a.get('regione') or '')}")
         return "\n".join(out)
 
     if cmd == "lista":
@@ -719,7 +812,7 @@ def esegui(cmd, arg, imp: Impostazioni, flag: dict, ut: "Utente" = None, msg: di
         voce = {"nome": nome, "parole": parole}
         if len(parti) > 2 and parti[2]:
             try:
-                voce["prezzo_max"] = int(float(re.sub(r"[^\d.,]", "", parti[2]).replace(".", "").replace(",", ".")))
+                voce["prezzo_max"] = leggi_importo(parti[2])
             except ValueError:
                 return "Il prezzo massimo deve essere un numero, per esempio 5000."
         if len(parti) > 3 and parti[3]:
@@ -747,7 +840,7 @@ def esegui(cmd, arg, imp: Impostazioni, flag: dict, ut: "Utente" = None, msg: di
             return f"Non trovo quella voce. Formato: /{cmd} numero_voce valore (scrivi /lista per i numeri)."
         if cmd == "prezzo":
             try:
-                n = int(float(re.sub(r"[^\d.,]", "", val).replace(".", "").replace(",", "."))) if val else 0
+                n = leggi_importo(val) if val else 0
             except ValueError:
                 return "Il prezzo deve essere un numero, per esempio /prezzo 3 5000 (0 = nessun limite)."
             if n:
@@ -863,8 +956,16 @@ def esegui(cmd, arg, imp: Impostazioni, flag: dict, ut: "Utente" = None, msg: di
 
 
 def ora_italia() -> dt.datetime:
-    """Ora italiana senza fuso (come le date delle aste). L'ora legale cambia di un'ora: qui non conta."""
-    return dt.datetime.now(dt.timezone(dt.timedelta(hours=1))).replace(tzinfo=None)
+    """Ora italiana senza fuso (come le date delle aste), ora legale compresa."""
+    return extra.ora_italia()
+
+
+def quando_chiude(a: dict) -> str:
+    """"offerte entro 22/02 ore 12:00 · vendita 23/02 ore 09:00", oppure solo la vendita."""
+    lim, sc = extra.limite(a), a.get("scadenza")
+    if lim and lim == a.get("termine"):
+        return f"offerte entro {extra.data_breve(lim)} · vendita {extra.data_breve(sc)}"
+    return "vendita " + (extra.data_breve(sc) if sc else "in data da verificare")
 
 
 def elenco_esiti() -> list:
@@ -928,6 +1029,37 @@ def output(k, v):
     print(f"{k}={v}")
 
 
+def tocco(cb: dict, ut: "Utente"):
+    """Un pulsante sotto un avviso: ☆ Segui / ★ Seguita, 📋 Stato (menu), stati, Indietro.
+    Torna (callback, chat, messaggio, id, testo) se c'è qualcosa da salvare, altrimenti None."""
+    msg = cb.get("message") or {}
+    chat = str((msg.get("chat") or {}).get("id") or (cb.get("from") or {}).get("id"))
+    if chat not in CHATS:
+        return None
+    dato = cb.get("data") or ""
+    azione, id_, valore = leggi_callback(dato)
+    id_ = ut.r(id_)
+    ricorda_messaggio(id_, msg)
+    if not id_:
+        tg("answerCallbackQuery", callback_query_id=cb["id"], text="Asta non trovata (forse è già chiusa).")
+        return None
+    if azione in ("menu", "indietro"):
+        # solo la tastiera cambia: nessun dato da salvare, risposta subito
+        tg("answerCallbackQuery", callback_query_id=cb["id"])
+        if msg.get("message_id"):
+            tg("editMessageReplyMarkup", chat_id=chat, message_id=msg["message_id"],
+               reply_markup=tastiera(msg, id_, ut.segue(id_), ut.stato(id_), menu=azione == "menu"))
+        return None
+    if azione == "segui":
+        on = intento_callback(dato, msg) if dato[:2] in ("s:", "h:") else bool(valore)
+        ut.segui(id_, on)
+        testo = "⭐ La segui" if on else "Non la segui più"
+    else:                                   # stato (valore = nome dello stato o None)
+        ut.imposta_stato(id_, valore)
+        testo = ("📋 " + U.STATI[valore]) if valore else "Stato tolto"
+    return cb, chat, msg, id_, testo
+
+
 def elabora(upd: list, flag: dict):
     """Esegue un blocco di aggiornamenti Telegram e salva. Torna solo se il salvataggio è riuscito."""
     global CHAT
@@ -935,35 +1067,14 @@ def elabora(upd: list, flag: dict):
     ut = Utente()
     pulsanti = []       # (callback, chat, msg, id_, testo): la risposta definitiva parte dopo il salvataggio
     for u in upd:
-        cb = u.get("callback_query")
-        if cb:
-            # pulsanti sotto un avviso: ☆ Segui / ★ Seguita, 📋 Stato (menu), stati, Indietro
-            msg = cb.get("message") or {}
-            chat = str((msg.get("chat") or {}).get("id") or (cb.get("from") or {}).get("id"))
-            if chat not in CHATS:
-                continue
-            dato = cb.get("data") or ""
-            azione, id_, valore = leggi_callback(dato)
-            id_ = ut.r(id_)
-            ricorda_messaggio(id_, msg)
-            if not id_:
-                tg("answerCallbackQuery", callback_query_id=cb["id"], text="Asta non trovata (forse è già chiusa).")
-                continue
-            if azione in ("menu", "indietro"):
-                # solo la tastiera cambia: nessun dato da salvare, risposta subito
-                tg("answerCallbackQuery", callback_query_id=cb["id"])
-                if msg.get("message_id"):
-                    tg("editMessageReplyMarkup", chat_id=chat, message_id=msg["message_id"],
-                       reply_markup=tastiera(msg, id_, ut.segue(id_), ut.stato(id_), menu=azione == "menu"))
-                continue
-            if azione == "segui":
-                on = intento_callback(dato, msg) if dato[:2] in ("s:", "h:") else bool(valore)
-                ut.segui(id_, on)
-                testo = "⭐ La segui" if on else "Non la segui più"
-            else:                                   # stato (valore = nome dello stato o None)
-                ut.imposta_stato(id_, valore)
-                testo = ("📋 " + U.STATI[valore]) if valore else "Stato tolto"
-            pulsanti.append((cb, chat, msg, id_, testo))
+        if u.get("callback_query"):
+            try:
+                fatto = tocco(u["callback_query"], ut)
+                if fatto:
+                    pulsanti.append(fatto)
+            except Exception as ex:  # noqa: BLE001
+                # un tocco che non si riesce a leggere si salta: prima avrebbe bloccato tutti i comandi successivi
+                print("Pulsante non elaborato:", type(ex).__name__)
             continue
         msg = u.get("message") or {}
         mittente = str((msg.get("chat") or {}).get("id"))
@@ -1032,7 +1143,10 @@ def main():
     if not TOKEN or not CHATS:
         print("TELEGRAM_BOT_TOKEN o TELEGRAM_CHAT_ID mancanti")
         sys.exit(0)
-    flag = {"aggiorna": False}
+    flag = {"aggiorna": monitor_fermo()}     # seconda sicurezza, oltre al campanello su Cloudflare
+    if flag["aggiorna"]:
+        rilancia_monitor()
+        flag["aggiorna"] = False
     fine = time.time() + FINESTRA
     offset, comandi_ok, giri = None, False, 0
     while True:
@@ -1052,7 +1166,7 @@ def main():
         if time.time() >= fine:
             break
     if offset:   # conferma finale a Telegram: questi aggiornamenti non torneranno più
-        requests.post(f"{API}/getUpdates", data={"offset": offset, "timeout": 0, "limit": 1}, timeout=20)
+        tg("getUpdates", offset=offset, timeout=0, limit=1)
 
 
 if __name__ == "__main__":

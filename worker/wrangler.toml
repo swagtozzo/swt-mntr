@@ -6,6 +6,7 @@ compatibility_date = "2026-11-01"
 REPO = "swagtozzo/swt-mntr"
 RAMO = "main"
 WORKFLOW = "bot.yml"
+OGNI = "60"              # il monitor parte se l'ultimo giro è di almeno 60 minuti fa
 
 [triggers]
 crons = ["* * * * *"]   # ogni minuto (consentito nel piano gratuito)

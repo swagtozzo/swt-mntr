@@ -233,9 +233,11 @@ def robots_ok(url: str) -> bool:
         rp = robotparser.RobotFileParser()
         try:
             r = requests.get(base + "/robots.txt", timeout=15, headers={"User-Agent": UA})
-            rp.parse(r.text.splitlines() if r.status_code == 200 else [])
-        except requests.RequestException:
-            rp.parse([])
+            # 401/403 sul robots.txt = accesso negato, 5xx = non si sa: in entrambi i casi non si legge
+            vietato = r.status_code in (401, 403) or r.status_code >= 500
+            rp.parse(["User-agent: *", "Disallow: /"] if vietato else r.text.splitlines() if r.status_code == 200 else [])
+        except requests.RequestException as e:
+            raise ConnectionError("robots.txt non raggiungibile") from e      # non è un divieto: si riprova al prossimo giro
         _ROBOTS[base] = rp
     return _ROBOTS[base].can_fetch(UA, url)
 
@@ -312,6 +314,11 @@ def controlla_pagine(pagine: list, get=None, falliti: set | None = None, attesa:
 
 
 # ---------------------------------------------------------------- schede e tempi dei controlli
+
+def _adesso() -> dt.datetime:
+    import extra
+    return extra.ora_italia()
+
 
 def _iso(d: dt.datetime) -> str:
     return d.strftime("%Y-%m-%dT%H:%M")
@@ -660,7 +667,7 @@ def riga_elenco(id_: str, rec: dict, euro, adesso: dt.datetime | None = None) ->
         s = "⏸ sospesa o revocata"
     elif st == "non_trovato":
         s = "❔ esito non pubblicato"
-    elif fine_gara(rec.get("scadenza")) and fine_gara(rec["scadenza"]) > (adesso or dt.datetime.now()):
+    elif fine_gara(rec.get("scadenza")) and fine_gara(rec["scadenza"]) > (adesso or _adesso()):
         s = "⏳ chiude il " + fine
         fine = ""
     else:

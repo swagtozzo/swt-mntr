@@ -12,6 +12,41 @@ import io
 import math
 import re
 
+# ---------------------------------------------------------------- ora italiana e scadenze
+
+try:
+    from zoneinfo import ZoneInfo
+    TZ = ZoneInfo("Europe/Rome")              # ora solare e legale
+except Exception:  # noqa: BLE001              (Windows senza il pacchetto tzdata: prove sul PC)
+    TZ = dt.timezone(dt.timedelta(hours=1))
+
+
+def ora_italia() -> dt.datetime:
+    """Adesso in Italia, senza fuso: si confronta direttamente con le date delle aste."""
+    return dt.datetime.now(TZ).replace(tzinfo=None)
+
+
+def oggi() -> dt.date:
+    return ora_italia().date()
+
+
+def limite(a: dict) -> str | None:
+    """Entro quando bisogna muoversi: il termine per presentare l'offerta se il portale lo indica
+    (sul PVP di solito è il giorno PRIMA della vendita), altrimenti la data della vendita."""
+    t, s = a.get("termine"), a.get("scadenza")
+    return t if t and (not s or t <= s) else s
+
+
+def momento(iso: str | None, fine_giornata: bool = False) -> dt.datetime | None:
+    """Data ISO -> datetime. Se manca l'ora: mezzogiorno, oppure le 23:59 con fine_giornata."""
+    if not iso:
+        return None
+    try:
+        return dt.datetime.fromisoformat(iso if len(iso) > 10 else iso + ("T23:59" if fine_giornata else "T12:00"))
+    except ValueError:
+        return None
+
+
 # ---------------------------------------------------------------- distanze
 
 SIGLA_NOME = {
@@ -83,7 +118,12 @@ def _parole(t: str) -> set:
     return {w for w in re.findall(r"[a-z0-9]{4,}", (t or "").lower()) if w not in STOP}
 
 
-def togli_doppioni(aste: list) -> list:
+def _reg(r: str) -> str:
+    """"Emilia-Romagna" / "Emilia Romagna", "Trentino-Alto Adige/Südtirol"… -> stessa chiave."""
+    return re.sub(r"[^a-z]", "", (r or "").lower().split("/")[0].replace("è", "e"))
+
+
+def togli_doppioni(aste: list) -> tuple:
     """Se un'asta di Gobid/Industrial Discount/AsteBusiness è anche sul PVP (stessa chiusura ±1 giorno,
     titolo molto simile, stessa zona) tiene quella del PVP e ci aggiunge il link dell'altro portale."""
     pvp_per_giorno = {}
@@ -100,7 +140,7 @@ def togli_doppioni(aste: list) -> list:
         doppio = None
         for g in (d - dt.timedelta(days=1), d, d + dt.timedelta(days=1)):
             for b in pvp_per_giorno.get(g.isoformat(), []):
-                if a.get("regione") and b.get("regione") and a["regione"] != b["regione"]:
+                if a.get("regione") and b.get("regione") and _reg(a["regione"]) != _reg(b["regione"]):
                     continue
                 pb = _parole(b["titolo"] + " " + b.get("descrizione", "")[:200])
                 if pa and pb and len(pa & pb) / len(pa | pb) >= 0.5:
@@ -161,6 +201,31 @@ def pota_alias(registro: dict, oggi_iso: str, presenti: set, giorni: int = 365) 
 
 # ---------------------------------------------------------------- archivio dei lotti chiusi
 
+def firma_testo(t: str) -> str:
+    """Impronta del testo di un lotto (parole significative dei primi 140 caratteri, in ordine alfabetico).
+    Serve perché sul PVP "LOTTO UNICO" si ripete su vendite DIVERSE della stessa procedura: tribunale,
+    procedura, lotto e città da soli non bastano a dire che è lo stesso bene."""
+    parole = sorted(_parole((t or "")[:140].rsplit(" ", 1)[0] if len(t or "") >= 140 else t or ""))
+    return hashlib.sha1(" ".join(parole).encode()).hexdigest()[:10] if parole else ""
+
+
+def aggiorna_chiavi(archivio: list, storico: dict) -> bool:
+    """Una volta sola (versione 3): archivio e storico prezzi passano alle chiavi con l'impronta del testo.
+    Lo storico si ricostruisce dall'archivio; le "deserta" dedotte con le chiavi vecchie si ricalcolano."""
+    nuovo = {}
+    for x in sorted(archivio, key=lambda x: x.get("d") or ""):
+        if x.get("k") and "#" not in x["k"]:
+            x["k"] = x["k"] + "#" + firma_testo(x.get("t"))
+        if x.get("e") == "deserta":
+            x["e"] = "?"
+        if x.get("k") and x.get("p"):
+            h = nuovo.get(x["k"])
+            nuovo[x["k"]] = [max(h[0], x["p"]), h[1]] if h else [x["p"], x["d"]]
+    storico.clear()
+    storico.update(nuovo)
+    return True
+
+
 def archivia(archivio: list, chiuse: list, chiave_fn, oggi_iso: str, giorni: int = 365, massimo: int = 60000):
     """Aggiunge all'archivio le aste chiuse. Esito 'deserta' se lo stesso lotto torna all'asta."""
     gia = {x.get("id") for x in archivio}
@@ -183,6 +248,9 @@ def segna_deserte(archivio: list, aste_attive: list, chiave_fn):
         k = chiave_fn(a)
         if k:
             attive.setdefault(k, []).append((a.get("scadenza") or "")[:10])
+    for x in archivio:                     # anche i tentativi successivi già chiusi a loro volta
+        if x.get("k"):
+            attive.setdefault(x["k"], []).append(x["d"])
     for x in archivio:
         if x.get("k") and x["e"] == "?" and any(d > x["d"] for d in attive.get(x["k"], [])):
             x["e"] = "deserta"
@@ -198,9 +266,9 @@ class Registro:
 
     def __init__(self, dati: dict | None, giorni: int = 90):
         self.dati = dati if isinstance(dati, dict) else {}
-        self.oggi = dt.date.today().isoformat()
-        limite = (dt.date.today() - dt.timedelta(days=giorni)).isoformat()
-        for k in [k for k, v in self.dati.items() if not isinstance(v, str) or v < limite]:
+        self.oggi = oggi().isoformat()
+        vecchie = (oggi() - dt.timedelta(days=giorni)).isoformat()
+        for k in [k for k, v in self.dati.items() if not isinstance(v, str) or v < vecchie]:
             del self.dati[k]
 
     @staticmethod
@@ -262,42 +330,62 @@ SOGLIE = (48, 24, 2)
 
 
 def promemoria(aste: list, utente: dict, inviati: dict, adesso: dt.datetime, invia, euro, registro: Registro | None = None):
-    """Messaggio a 48h, 24h e 2h dalla chiusura per le aste con la stella o con stato Da valutare/Sopralluogo/Offerta."""
+    """Messaggio a 48h, 24h e 2h dal limite (termine per le offerte, o vendita se il termine non c'è) per le
+    aste con la stella o con stato Da valutare/Sopralluogo/Offerta.
+    inviati = {id: {"sc": limite, "s": [soglie già avvisate]}}: se la data cambia si riparte da capo,
+    e una soglia è "fatta" solo se il messaggio è partito davvero (altrimenti si riprova al giro dopo)."""
+    import utente as _ut
+    registro = registro or _nessun_registro()
     per_id = {a["id"]: a for a in aste}
     n = 0
     for id_ in aste_seguite(utente):
         a = per_id.get(id_)
-        if not a or not a.get("scadenza"):
-            continue
-        try:
-            fine = dt.datetime.fromisoformat(a["scadenza"] if len(a["scadenza"]) > 10 else a["scadenza"] + "T12:00")
-        except ValueError:
+        lim = limite(a) if a else None
+        fine = momento(lim)
+        if not fine:
             continue
         ore = (fine - adesso).total_seconds() / 3600
         if ore <= 0:
             continue
-        gia = set(inviati.get(id_, []))
+        prima = inviati.get(id_)
+        if isinstance(prima, list):                       # formato vecchio: valeva per la data di vendita
+            prima = {"sc": (a.get("scadenza") or "")[:16], "s": prima}
+        gia = set(prima["s"]) if prima and prima.get("sc") == lim[:16] else set()
         dovute = [s for s in SOGLIE if ore <= s and s not in gia]
         if not dovute:
             continue
-        inviati[id_] = sorted(gia | {s for s in SOGLIE if ore <= s})
-        g = next((p for p in a.get("portali") or [] if p.get("tipo") == "V"), None)
+        g = next((p for p in a.get("portali") or [] if p.get("tipo") == "V" and not p.get("generico")), None)
         quando = f"{int(ore)} ore" if ore >= 2 else f"{max(1, int(ore * 60))} minuti"
-        import utente as _ut
-        righe = [f"⏰ <b>Mancano {quando}</b> alla chiusura", f"<b>{html.escape(a['titolo'][:150])}</b>"]
+        con_termine = lim == a.get("termine")
+        righe = [f"⏰ <b>Mancano {quando}</b> " + ("al termine per le offerte" if con_termine else "alla chiusura"),
+                 f"<b>{html.escape(a['titolo'][:150])}</b>"]
+        if con_termine:
+            righe.append(f"Offerte entro il {data_breve(lim)} · vendita il {data_breve(a.get('scadenza'))}")
         if a.get("prezzo_base"):
-            righe.append("Prezzo base " + euro(a["prezzo_base"]))
+            righe.append("Prezzo base " + euro(a["prezzo_base"]) +
+                         (f" · offerta minima {euro(a['offerta_minima'])}" if a.get("offerta_minima") and a["offerta_minima"] != a["prezzo_base"] else ""))
+        if a.get("cauzione"):
+            righe.append("Cauzione indicata: " + euro(a["cauzione"]))
         righe += _righe_utente(utente, id_, euro)
         link = (g or {}).get('url') or a['url']
         kb = _ut.tastiera_lotto(id_, _ut.stella(utente, id_), _ut.stato(utente, id_), link, "Apri l'asta",
                                 rapidi=[("offerta", "✅ Offerta fatta"), ("scartata", "🗑 Scartata")])
-        soglia = min(dovute)
-        if (registro or _nessun_registro()).invia(Registro.chiave("promemoria", id_, a["scadenza"], soglia), invia, "\n".join(righe), kb):
-            n += 1
+        chiave = Registro.chiave("promemoria", id_, lim, min(dovute))
+        gia_partito = registro.gia(chiave)
+        if gia_partito or registro.invia(chiave, invia, "\n".join(righe), kb):
+            inviati[id_] = {"sc": lim[:16], "s": sorted(gia | {s for s in SOGLIE if ore <= s})}
+            n += 0 if gia_partito else 1
     for k in list(inviati):
         if k not in per_id:
             del inviati[k]
     return n
+
+
+def data_breve(iso: str | None) -> str:
+    d = momento(iso)
+    if not d:
+        return "data da verificare"
+    return f"{d.day:02d}/{d.month:02d}" + (f" ore {iso[11:16]}" if len(iso) > 10 else "")
 
 
 def dati_segui(id_: str, segui: bool = True) -> str:
@@ -314,15 +402,59 @@ def aste_seguite(utente: dict) -> set:
     return _ut.seguite(utente or {})
 
 
-def variazioni_seguite(aste: list, utente: dict, foto: dict, invia, euro, registro: Registro | None = None) -> int:
-    """Avvisa quando su un'asta che segui cambia qualcosa: prezzo, offerta minima, ribasso, data,
-    oppure quando sparisce dalle aste aperte. `foto` (nello stato) ricorda com'era al giro prima."""
+def _uguali(campo: str, x, y) -> bool:
+    """Le date si confrontano al minuto: "…T09:00" e "…T09:00:00" sono la stessa data."""
+    if campo in ("scadenza", "termine"):
+        return (x or "")[:16] == (y or "")[:16]
+    return x == y
+
+
+def variazioni_seguite(aste: list, utente: dict, foto: dict, invia, euro, registro: Registro | None = None,
+                       adesso: dt.datetime | None = None) -> int:
+    """Avvisa quando su un'asta che segui cambia qualcosa: prezzo, offerta minima, ribasso, date;
+    quando si chiude (appena passa l'ora della vendita, non due giorni dopo), quando il PVP ritira
+    l'annuncio e quando sparisce dalle aste aperte. `foto` (nello stato) ricorda com'era al giro prima;
+    si aggiorna solo se il messaggio è partito, così un errore di Telegram non fa perdere la novità."""
+    import utente as _ut
+    adesso = adesso or ora_italia()
     seguite = aste_seguite(utente)
     registro = registro or _nessun_registro()
     per_id = {a["id"]: a for a in aste}
+    data = lambda v: (v or "—")[:16].replace("T", " ore ")  # noqa: E731
     campi = (("prezzo_base", "Prezzo base", euro), ("offerta_minima", "Offerta minima", euro),
-             ("ribasso_pct", "Ribasso", lambda v: f"{v}%"), ("scadenza", "Chiusura", lambda v: (v or "—").replace("T", " ore ")))
+             ("ribasso_pct", "Ribasso", lambda v: f"{v}%"), ("scadenza", "Vendita", data), ("termine", "Termine per le offerte", data))
+    # valori che possono comparire solo perché il monitor ha letto la scheda più a fondo: non sono novità
+    solo_se_noti = ("offerta_minima", "termine")
     n = 0
+
+    def avvisa_fine(id_, prima, tipo) -> bool:
+        fine = prima.get("scadenza") or ""
+        nome = html.escape(prima.get("t", id_)[:150])
+        testo = {"chiusa": f"🏁 <b>Asta chiusa</b>: {nome}\nAppena il portale del gestore pubblica l'esito "
+                           "(aggiudicata, quando e a quanto) te lo scrivo.",
+                 "ritirata": f"⛔ <b>Annuncio ritirato dal PVP</b>: {nome}\nLa scheda non è più pubblica: di solito vuol dire "
+                             "vendita sospesa, revocata o da ripubblicare. Prima di muoverti senti il delegato o il custode.",
+                 "sparita": f"⚠️ <b>Non è più tra le aste aperte</b>: {nome}\n"
+                            "Potrebbe essere stata sospesa, rinviata o ritirata: controlla la scheda."}[tipo]
+        rapidi = None
+        if tipo == "chiusa" and _ut.stato(utente, id_) == "offerta":
+            # avevi fatto un'offerta: com'è andata? (un tocco imposta lo stato, la vedi in "Chiuse di recente")
+            testo += "\n\nAvevi fatto un'offerta: com'è andata?"
+            rapidi = [("vinta", "🏆 Vinta"), ("scartata", "❌ Persa / Scartata")]
+        extra_r = _righe_utente(utente, id_, euro)
+        if extra_r:
+            testo += "\n" + "\n".join(extra_r)
+        kb = _ut.tastiera_lotto(id_, _ut.stella(utente, id_), _ut.stato(utente, id_), prima.get("u"), rapidi=rapidi)
+        # chiave per asta + data: lo stesso evento non viene mai annunciato due volte
+        chiave = Registro.chiave(tipo, id_, fine)
+        nonlocal n
+        if registro.gia(chiave):
+            return True
+        if registro.invia(chiave, invia, testo, kb):
+            n += 1
+            return True
+        return False
+
     for id_ in sorted(seguite | set(foto)):
         a, prima = per_id.get(id_), foto.get(id_)
         if id_ not in seguite:
@@ -331,44 +463,64 @@ def variazioni_seguite(aste: list, utente: dict, foto: dict, invia, euro, regist
         if not a:
             if prima:
                 fine = prima.get("scadenza") or ""
-                chiusa = bool(fine) and fine[:10] <= dt.date.today().isoformat()
-                testo = (f"🏁 <b>Asta chiusa</b>: {html.escape(prima.get('t', id_)[:150])}\n"
-                         "Appena il portale del gestore pubblica l'esito (aggiudicata, quando e a quanto) te lo scrivo."
-                         if chiusa else
-                         f"⚠️ <b>Non è più tra le aste aperte</b>: {html.escape(prima.get('t', id_)[:150])}\n"
-                         "Potrebbe essere stata sospesa, rinviata o ritirata: controlla la scheda.")
-                import utente as _ut
-                rapidi = None
-                if chiusa and _ut.stato(utente, id_) == "offerta":
-                    # avevi fatto un'offerta: com'è andata? (un tocco imposta lo stato, la vedi in "Chiuse di recente")
-                    testo += "\n\nAvevi fatto un'offerta: com'è andata?"
-                    rapidi = [("vinta", "🏆 Vinta"), ("scartata", "❌ Persa / Scartata")]
-                extra_r = _righe_utente(utente, id_, euro)
-                if extra_r:
-                    testo += "\n" + "\n".join(extra_r)
-                kb = _ut.tastiera_lotto(id_, _ut.stella(utente, id_), _ut.stato(utente, id_), prima.get("u"), rapidi=rapidi)
-                # chiave per asta + data di chiusura: la stessa chiusura non viene mai annunciata due volte
-                if registro.invia(Registro.chiave("chiusa" if chiusa else "sparita", id_, fine), invia, testo, kb):
-                    n += 1
-                foto.pop(id_, None)
+                chiusa = bool(fine) and fine[:10] <= adesso.date().isoformat()
+                if prima.get("fine") or avvisa_fine(id_, prima, "chiusa" if chiusa else "sparita"):
+                    foto.pop(id_, None)
             continue
         ora = {k: a.get(k) for k, _, _ in campi}
         ora.update(t=a.get("titolo", ""), u=a.get("url", ""))
+        ora = {k: v for k, v in ora.items() if v is not None or k not in solo_se_noti}
+        fine = momento(a.get("scadenza"), fine_giornata=True)
+        if fine and fine <= adesso:                      # passata l'ora della vendita: chiusa
+            if not prima or prima.get("fine") or avvisa_fine(id_, {**prima, **ora}, "chiusa"):
+                foto[id_] = {**ora, "fine": "chiusa"}
+            continue
+        if ritirata(a):
+            if (prima or {}).get("fine") == "ritirata" or avvisa_fine(id_, {**(prima or {}), **ora}, "ritirata"):
+                foto[id_] = {**ora, "fine": "ritirata"}
+            continue
         if prima:
-            diff = [f"{nome}: {fmt(prima.get(k)) if prima.get(k) is not None else '—'} → <b>{fmt(ora[k]) if ora[k] is not None else '—'}</b>"
-                    for k, nome, fmt in campi if prima.get(k) != ora[k] and ora[k] is not None]
+            diff = [f"{nome}: {fmt(prima.get(k)) if prima.get(k) is not None else '—'} → <b>{fmt(ora[k])}</b>"
+                    for k, nome, fmt in campi if ora.get(k) is not None and not _uguali(k, prima.get(k), ora[k])
+                    and not (k in solo_se_noti and not prima.get(k))]
+            if prima.get("fine") == "ritirata":
+                diff.insert(0, "✅ L'annuncio è di nuovo pubblico sul PVP")
             if diff:
-                g = next((p for p in a.get("portali") or [] if p.get("tipo") == "V"), None)
-                import utente as _ut
+                g = next((p for p in a.get("portali") or [] if p.get("tipo") == "V" and not p.get("generico")), None)
                 righe = ["🔁 <b>Novità su un'asta che segui</b>", f"<b>{html.escape(a['titolo'][:150])}</b>", *diff,
                          *_righe_utente(utente, id_, euro)]
                 kb = _ut.tastiera_lotto(id_, _ut.stella(utente, id_), _ut.stato(utente, id_),
                                         (g or {}).get('url') or a['url'], "Apri l'asta")
-                firma = hashlib.sha1(repr([(k, prima.get(k), ora[k]) for k, _, _ in campi]).encode()).hexdigest()[:16]
-                if registro.invia(Registro.chiave("variazione", id_, firma), invia, "\n".join(righe), kb):
+                firma = hashlib.sha1(repr([(k, prima.get(k), ora.get(k)) for k, _, _ in campi] + [prima.get("fine")]).encode()).hexdigest()[:16]
+                chiave = Registro.chiave("variazione", id_, firma)
+                if not registro.gia(chiave):
+                    if not registro.invia(chiave, invia, "\n".join(righe), kb):
+                        continue                         # non partito: si riprova al prossimo giro
                     n += 1
         foto[id_] = ora
     return n
+
+
+# ---------------------------------------------------------------- annunci ritirati dal PVP
+
+def segna_ritirata(a: dict, adesso: dt.datetime):
+    """Il PVP risponde "Operazione non consentita": la scheda non è più pubblica. a["ritiro"] = {da, ultimo, n}."""
+    r = a.setdefault("ritiro", {"da": adesso.strftime("%Y-%m-%dT%H:%M"), "n": 0})
+    r["n"] += 1
+    r["ultimo"] = adesso.strftime("%Y-%m-%dT%H:%M")
+
+
+def ritirata(a: dict) -> bool:
+    """Ritirata per davvero: due controlli negativi a distanza (uno solo potrebbe essere un disguido del portale)."""
+    return (a.get("ritiro") or {}).get("n", 0) >= 2
+
+
+def da_ricontrollare(a: dict, adesso: dt.datetime, ore: float = 5) -> bool:
+    r = a.get("ritiro")
+    if not r:
+        return True
+    ultimo = momento(r.get("ultimo"))
+    return not ultimo or (adesso - ultimo).total_seconds() / 3600 >= (ore if r["n"] < 2 else 48)
 
 
 # ---------------------------------------------------------------- conferme delle azioni fatte in dashboard
@@ -414,8 +566,8 @@ def conferme_dashboard(aste: list, utente: dict, stato: dict, invia, euro, regis
         if st != "—":
             cosa.append("📋 " + (_ut.STATI.get(st, st) if st else "stato tolto"))
         righe = ["🖥 <b>Dalla dashboard</b>: " + ", ".join(cosa), f"<b>{html.escape(titolo[:150])}</b>"]
-        if a and a.get("scadenza"):
-            righe.append("Chiude " + a["scadenza"].replace("T", " ore "))
+        if a and limite(a):
+            righe.append(("Offerte entro il " if limite(a) == a.get("termine") else "Vendita il ") + data_breve(limite(a)))
         righe += [r for r in _righe_utente(utente, id_, euro) if not r.startswith("📋")]
         kb = _ut.tastiera_lotto(id_, _ut.stella(utente, id_), _ut.stato(utente, id_), link)
         chiave = Registro.chiave("conferma", id_, max(t for t, *_ in cambi))
@@ -447,23 +599,24 @@ def riepilogo(aste: list, adesso: dt.datetime, euro) -> str:
     ieri = (adesso - dt.timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M")
     entro48 = (adesso + dt.timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M")
     ora = adesso.strftime("%Y-%m-%dT%H:%M")
+    aste = [a for a in aste if not a.get("chiusa") and not ritirata(a)]
     nuove = [a for a in aste if (a.get("visto_il") or "") >= ieri]
     lista = [a for a in nuove if a.get("lista")]
     occ = [a for a in nuove if a.get("occasione") and not a.get("lista")]
-    chiudono = [a for a in aste if (a.get("lista") or a.get("occasione")) and ora <= (a.get("scadenza") or "") <= entro48]
+    chiudono = [a for a in aste if (a.get("lista") or a.get("occasione")) and ora <= (limite(a) or "") <= entro48]
 
     def riga(a):
-        g = next((p for p in a.get("portali") or [] if p.get("tipo") == "V"), None)
+        g = next((p for p in a.get("portali") or [] if p.get("tipo") == "V" and not p.get("generico")), None)
         prezzo = euro(a["prezzo_base"]) if a.get("prezzo_base") else (f"−{a['ribasso_pct']}%" if a.get("ribasso_pct") else "")
         return f"• <a href=\"{html.escape((g or {}).get('url') or a['url'])}\">{html.escape(a['titolo'][:80])}</a> {html.escape(prezzo)}"
 
-    out = [f"☀️ <b>Buongiorno! Le aste delle ultime 24 ore</b>", f"Nuove: <b>{len(nuove)}</b> · nella tua lista: <b>{len(lista)}</b> · occasioni: <b>{len(occ)}</b>"]
+    out = ["☀️ <b>Buongiorno! Le aste delle ultime 24 ore</b>", f"Nuove: <b>{len(nuove)}</b> · nella tua lista: <b>{len(lista)}</b> · occasioni: <b>{len(occ)}</b>"]
     if lista:
         out += ["", "<b>Nella tua lista</b>"] + [riga(a) for a in lista[:8]]
     if occ:
         out += ["", "<b>Occasioni</b>"] + [riga(a) for a in occ[:6]]
     if chiudono:
-        out += ["", "<b>Chiudono entro 48 ore</b>"] + [riga(a) for a in sorted(chiudono, key=lambda a: a["scadenza"])[:6]]
+        out += ["", "<b>Chiudono entro 48 ore</b>"] + [riga(a) for a in sorted(chiudono, key=lambda a: limite(a))[:6]]
     return "\n".join(out)
 
 

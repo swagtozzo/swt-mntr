@@ -43,7 +43,7 @@ foto = {"pvp-1": {"t": "Maserati", "u": "https://p/1", "scadenza": "2026-12-10T1
                   "offerta_minima": None, "ribasso_pct": None}}
 aste = [{"id": "pvp-1", "titolo": "Maserati", "url": "https://p/1", "scadenza": "2026-12-10T10:00", "prezzo_base": 8000,
          "offerta_minima": None, "ribasso_pct": None}]
-extra.variazioni_seguite(aste, ut, foto, invia, euro, reg)
+extra.variazioni_seguite(aste, ut, foto, invia, euro, reg, dt.datetime(2026, 12, 9, 10, 0))
 t, kb = inviati[-1]
 ok("Prezzo base" in t and "📋 Stato: Sopralluogo" in t and "💶 Il tuo massimo: € 12.000" in t and "custode &lt;Rossi&gt;" in t,
    "variazione: prezzo + stato + massimo + nota (HTML protetto)")

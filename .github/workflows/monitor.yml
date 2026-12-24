@@ -2,11 +2,11 @@ name: Monitor aste
 
 on:
   schedule:
-    - cron: "17 * * * *"      # ogni ora, anche di notte (servono per i promemoria)
+    - cron: "17 * * * *"      # ogni ora: riserva. GitHub ne salta molti, l'orologio vero è il Worker (worker/)
   workflow_dispatch: {}       # pulsante "Run workflow" o comando /aggiorna del bot
   push:
     branches: [main]
-    paths: ["config.yaml", "privato.enc", "preferenze.json", "docs/index.html", "monitor.py", "extra.py", "esiti.py", "gobid/gobid.json"]
+    paths: ["config.yaml", "privato.enc", "preferenze.json", "docs/index.html", "monitor.py", "extra.py", "esiti.py", "utente.py", "cifra.py", "requirements.txt", ".github/workflows/monitor.yml", "gobid/gobid.json"]
 
 permissions:
   contents: write     # SOLO per il ramo "stato" (lo stato del monitor); su main il monitor non scrive mai
@@ -25,9 +25,9 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url || steps.deploy2.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -41,7 +41,18 @@ jobs:
       - name: Recupera lo stato del giro precedente
         run: |
           mkdir -p docs/data
-          if git fetch --quiet --depth=1 origin stato 2>/dev/null; then
+          # "il ramo non esiste" e "GitHub non risponde" sono due cose diverse: nel secondo caso si riprova e,
+          # se non va, ci si ferma. Ripartire da uno stato vecchio o vuoto farebbe ripetere gli avvisi.
+          ESISTE=""
+          for i in 1 2 3 4; do
+            CODICE=0; git ls-remote --exit-code --heads origin stato >/dev/null 2>&1 || CODICE=$?
+            if [ "$CODICE" = 0 ]; then ESISTE=si; break; fi
+            if [ "$CODICE" = 2 ]; then ESISTE=no; break; fi
+            echo "GitHub non risponde (tentativo $i)"; sleep $((i * 5))
+          done
+          if [ -z "$ESISTE" ]; then echo "::error::Impossibile leggere lo stato: giro annullato"; exit 1; fi
+          if [ "$ESISTE" = si ]; then
+            for i in 1 2 3; do git fetch --quiet --depth=1 origin stato && break; [ "$i" = 3 ] && exit 1; sleep 5; done
             for f in aste.enc archivio.enc; do
               git show "FETCH_HEAD:$f" > "docs/data/$f" 2>/dev/null || rm -f "docs/data/$f"
             done
@@ -100,16 +111,16 @@ jobs:
 
       # Il deploy di Pages ora serve solo alla dashboard. Se fallisce per il noto problema
       # transitorio dell'artefatto "non trovato", si riprova una volta dopo un'attesa.
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: docs
       - id: deploy
         continue-on-error: true
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
       - name: Attendi prima di riprovare il deploy
         if: steps.deploy.outcome == 'failure'
         run: sleep 30
       - id: deploy2
         if: steps.deploy.outcome == 'failure'
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

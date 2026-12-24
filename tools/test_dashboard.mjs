@@ -28,4 +28,12 @@ ctx.st.quick=['preferiti']; ok(F.filtered().map(a=>a.id).join()==='pvp-5', 'filt
 ctx.st.quick=['chiuse']; ok(F.filtered().map(a=>a.id).join()==='pvp-9', 'Chiuse di recente: solo le chiuse, anche con stato Vinta');
 ctx.st.quick=[]; ok(F.filtered().length===2, 'lista normale: le chiuse non ci sono');
 ok(F.trova('pvp-9').chiusa, 'trova() cerca anche tra le chiuse (scheda apribile)');
+// termine per le offerte, ritirate, conto alla rovescia (3.0)
+const c2 = vm.createContext({Date, Object, Math, String, Infinity});
+vm.runInContext([linea('const parseD ='), fn('countdown'), linea('const limite ='), linea('const ritirata ='), fn('conto')].join('\n') + ';globalThis.G={limite,conto}', c2);
+const G = c2.G, iso = h => { const d = new Date(Date.now() + h*36e5); return new Date(d - d.getTimezoneOffset()*6e4).toISOString().slice(0,16); };
+ok(G.limite({termine:'2027-02-22T12:00', scadenza:'2027-02-23T09:00'})==='2027-02-22T12:00' && G.limite({scadenza:'2027-02-23'})==='2027-02-23', 'limite: termine per le offerte, altrimenti la vendita');
+ok(G.conto({termine:iso(10), scadenza:iso(40)}).big===10, 'conto alla rovescia sul termine per le offerte');
+ok(G.conto({termine:iso(-5), scadenza:iso(20)}).unit==='offerte chiuse', 'termine passato ma vendita ancora da fare: "offerte chiuse"');
+ok(G.conto({scadenza:iso(90), ritiro:{n:2}}).unit==='ritirata', 'annuncio ritirato');
 console.log(err ? `\nERRORI: ${err}` : '\nTUTTO OK'); process.exit(err ? 1 : 0);

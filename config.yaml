@@ -12,18 +12,21 @@ fonti:
   demanio: true              # Agenzia del Demanio: veicoli e beni confiscati (legge anche i bandi PDF)
   industrial_discount: true  # macchinari, veicoli, nautica (giudiziarie + vendite da aziende)
   astebusiness: true         # aste giudiziarie e private
-  gobid: true                # letto dal PC di casa, se il programma Gobid è attivo
+  gobid: false               # spento: dal 6 novembre 2026 Gobid rifiuta la lettura (403) anche dal PC di casa
 
 # Giorni di annunci da recuperare al primo avvio (poi lavora solo sui nuovi)
 backfill_giorni: 30
 recupero_giorni: 240     # una volta sola: recupera dal PVP le aste pubblicate fino a 240 giorni fa e ancora aperte
 
-# Quante aste PVP completare per giro con il portale dell'offerta e la foto
-pvp_portali_per_giro: 1200
+# Quante schede PVP leggere per giro (portale dell'offerta, stima, termine per le offerte, cauzione, foto):
+# prima le aste che segui, poi le nuove, poi lista e occasioni, poi tutte le altre
+pvp_portali_per_giro: 600
 foto_per_giro: 600
 
 # Massimo messaggi Telegram per giro (il resto va in un messaggio di riepilogo)
+# Gli avvisi oltre il massimo non si perdono: restano in coda e partono con i giri successivi
 max_avvisi_per_giro: 25
+occasioni_tardive_per_giro: 10   # lotti già in dashboard che diventano un'occasione quando arriva il valore di stima
 
 # Esito delle aste che segui (stella, Da valutare, Sopralluogo, Offerta fatta, Vinta):
 # dopo la chiusura il monitor rilegge la pagina del gestore della vendita finché compare l'esito
