@@ -4,7 +4,8 @@
 |---|---|
 | **PVP** (tutte le vendite giudiziarie) | letto direttamente. Dalla 3.1 anche i tipi "Altro", "Aziende" e "Valori/Crediti", e il contenuto dei lotti dal titolo generico ("beni vari") |
 | **AsteBusiness** | letto direttamente, lotto per lotto |
-| **Affide** (aste dei pegni: oro, gioielli, orologi) | letto direttamente |
+| **ProntoPegno** (aste dei pegni a Napoli, Milano, Torino, Firenze…: oro, gioielli, orologi) | elenchi ufficiali dei lotti (PDF) pubblicati nel calendario delle aste |
+| **Affide** (aste dei pegni) | spento: rifiuta le richieste dai server di GitHub. Si può coprire con gli avvisi email |
 | **Industrial Discount, Agenzia del Demanio** | letti direttamente |
 | **Gobid, Astagiudiziaria, Spazio Aste, Troostwijk, Surplex, Agenzia Dogane** | non consentono la lettura automatica o la bloccano: si coprono con i loro **avvisi email** (qui sotto) |
 
@@ -26,11 +27,16 @@ Ti registri tu sui portali e attivi i loro avvisi; il monitor legge la casella e
 La casella si legge in sola lettura: niente viene cancellato o segnato come letto. Contano solo le email dei portali conosciuti
 (elenco `PORTALI_EMAIL` in `fonti.py`); le altre si ignorano. Per spegnere: `/fonte email off`.
 
-## Pegni Affide
+## Aste dei pegni ProntoPegno
 
-La base d'asta è quasi sempre intorno al 75% del valore dell'oro e poi sale, quindi il monitor non avvisa per ogni lotto. Avvisa:
-- se c'è una marca o una parola della tua lista (Rolex, Omega, sterline…);
-- nelle ultime 3 ore, se con l'offerta del momento il lotto costa ancora meno del 70% dell'oro che contiene.
+Quando esce l'elenco di una nuova asta arriva **un messaggio solo**, con:
+- i lotti della tua lista (Rolex, Omega, Cartier…), dal prezzo base più basso;
+- l'oro con la base più bassa rispetto al suo valore: solo lotti tutti d'oro e senza pietre, con base sotto l'80%.
 
-Prima di offrire leggi sul sito i **diritti d'asta**: non sono compresi nelle cifre.
-Soglie in `config.yaml`: `pegni_ore`, `pegni_soglia`.
+Gli altri lotti sono in dashboard. Gli elenchi di novembre e dicembre 2026 portano una data di stampa di 6-8 giorni prima della vendita.
+
+Da sapere prima di offrire:
+- negli elenchi c'è scritto che al prezzo di aggiudicazione non si aggiungono spese; controlla comunque il regolamento su prontopegno.it/trasparenza;
+- si offre in sala oppure online con l'app KrusoK Aste. Online di norma si chiude alle 12:30 del giorno della vendita, prima dell'inizio in sala;
+- la percentuale sull'oro presume 18 kt quando il titolo non è scritto;
+- le offerte in corso e i prezzi finali si vedono solo nell'app: il monitor non li legge.

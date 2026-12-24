@@ -250,7 +250,7 @@ u = list(M.inddisc_scarica(SessID(range(120, 400)), 100, False, 250))
 ok(len(u) == 19 and M.INDDISC_STATO["max_id"] == 119, "sito giù a metà: si riprende da dove si era arrivati")
 
 print("8. tre giri completi")
-cfg = {"categorie": {"auto_moto": True}, "fonti": {"demanio": False, "industrial_discount": False, "astebusiness": False, "gobid": False, "affide": False},
+cfg = {"categorie": {"auto_moto": True}, "fonti": {"demanio": False, "industrial_discount": False, "astebusiness": False, "gobid": False, "affide": False, "prontopegno": False},
        "avvisi": [{"nome": "Occasione", "solo_occasioni": True}, {"nome": "Auto", "categorie": ["auto_moto"]}],
        "occasioni": {"punti_min": 1, "sconto_stima_min": 40}, "max_avvisi_per_giro": 2, "riepilogo_ora": None, "pvp_portali_per_giro": 600}
 M.traceback.print_exc = lambda: None

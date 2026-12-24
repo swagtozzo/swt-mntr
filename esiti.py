@@ -259,7 +259,7 @@ def pagine_esito(a: dict) -> list:
     """Dove cercare l'esito: il portale del gestore (V) per primo, poi i siti di pubblicità (P) con un link
     preciso all'inserzione. Per le aste non PVP (Industrial Discount, AsteBusiness, Gobid…) la loro scheda."""
     out = []
-    if a.get("fonte") != "PVP" and a.get("url"):
+    if a.get("fonte") != "PVP" and a.get("url") and not a["url"].lower().endswith(".pdf"):      # un elenco PDF non dice com'è finita
         out.append(a["url"])
     for p in sorted(a.get("portali") or [], key=lambda p: 0 if p.get("tipo") == "V" else 1):
         if p.get("tipo") in ("V", "P") and p.get("url") and not p.get("generico"):

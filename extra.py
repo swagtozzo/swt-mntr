@@ -135,7 +135,7 @@ def togli_doppioni(aste: list) -> tuple:
             pvp_per_giorno.setdefault(a["scadenza"][:10], []).append(a)
     tenute, tolti, coppie = [], 0, []
     for a in aste:
-        if a["fonte"] in ("PVP", "Demanio", "Affide") or not a.get("scadenza"):
+        if a["fonte"] in ("PVP", "Demanio", "Affide", "ProntoPegno") or not a.get("scadenza"):
             tenute.append(a)
             continue
         d = dt.date.fromisoformat(a["scadenza"][:10])

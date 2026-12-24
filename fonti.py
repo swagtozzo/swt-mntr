@@ -6,6 +6,8 @@ Monitor Aste — fonti aggiuntive (dalla 3.1):
                  pagina dell'asta, che elenca i singoli lotti.
   Affide         aste dei pegni (gioielli, oro, orologi): non passano dal PVP. Ogni lotto dichiara i grammi
                  di oro fino ("#of16,1g"), quindi il valore del metallo si calcola con precisione.
+  ProntoPegno    aste dei pegni a Napoli, Milano, Torino, Firenze…: legge l'elenco ufficiale dei lotti (PDF)
+                 pubblicato nel calendario. L'elenco dichiara che al prezzo non si aggiungono spese.
   Email          avvisi che TI mandano i portali che non consentono la lettura automatica (Gobid,
                  Astagiudiziaria, Spazio Aste, Troostwijk, Surplex…): li leggi tu come utente registrato,
                  il monitor li prende da una casella dedicata e li tratta come tutti gli altri lotti.
@@ -287,6 +289,90 @@ def ultima_chiamata(aste: list, offerte: dict, prezzo_oro: float | None, adesso:
         if prezzo / valore <= soglia:
             out.append((prezzo / valore, prezzo, valore, a))
     return sorted(out, key=lambda x: x[0])[:massimo]
+
+
+# ---------------------------------------------------------------- ProntoPegno (aste dei pegni, elenchi in PDF)
+
+PRONTOPEGNO = "https://www.prontopegno.it/aste/calendario-aste"
+SEDI_PEGNO = {"Napoli": "Campania", "Milano": "Lombardia", "Torino": "Piemonte", "Firenze": "Toscana", "Roma": "Lazio", "Palermo": "Sicilia",
+              "Parma": "Emilia-Romagna", "Rimini": "Emilia-Romagna", "Brescia": "Lombardia", "Asti": "Piemonte", "Alessandria": "Piemonte",
+              "Pisa": "Toscana", "Livorno": "Toscana", "Civitavecchia": "Lazio", "Mestre": "Veneto", "Sanremo": "Liguria", "Bari": "Puglia"}
+# "1 | 2726582 | 1 | 2.600,00 € | spilla oro diamanti pietre g 43": numero, polizza, progressivo, base
+_RIGA = r"(\d{1,4})\s+(\d{7})\s+(\d{1,3})\s+(\d{1,3}(?:\.\d{3})*,\d\d)\s*[^\w\s]?"
+RX_LOTTO_PEGNO = re.compile(r"(?<![\d.,])" + _RIGA + r"\s*(.*?)(?=\s" + _RIGA.replace("(\\d", "(?:\\d") + r"|Numero\s+Lotto|IL PRESENTE ELENCO|RILANCI FISSI|KrusoKapital|Con riserva di errori|Euro\s+\d+\s+per offerte|Sede asta|La vendita all|$)", re.S)
+RX_NON_ORO_PIENO = re.compile(r"bass[oi]\b|baso\b|metall|argent|acciai|orolog|cronogr|fuori peso|corall|legno|cuoio|pelle|parte\b|parti in|titolo|smalt|caucci|"
+                              r"pietr|perl|diamant|brillant|smerald|rubin|zaffir|turches|camme|composiz", re.I)
+
+
+def pegno_elenco(testo: str, url: str, vuoto) -> tuple:
+    """Dal testo del PDF: (data e ora della vendita, città, [lotti])."""
+    t = _spazi(testo)
+    m = re.search(r"ASTA DEL (\d{1,2}/\d{1,2}/\d{4})(?:\s*DALLE ORE\s*(\d{1,2}[:.]\d{2}))?", t, re.I)
+    quando = _data(m.group(1), m.group(2)) if m else None
+    s = re.search(r"Sede asta\s*:?\s*(.{5,160}?)(?:ELENCO|Numero|$)", t, re.I)
+    zona = s.group(1) if s else url.rsplit("/", 1)[-1]
+    citta = next((c for c in SEDI_PEGNO if re.search(rf"(?<![a-z]){c}(?![a-z])", zona.replace("_", " "), re.I)), "")
+    lotti = {}
+    if quando:
+        for n, polizza, prog, prezzo, desc in RX_LOTTO_PEGNO.findall(t):
+            desc = _spazi(desc).strip(" -")
+            a = vuoto("ProntoPegno", f"pegno-{polizza}-{prog}-{quando[:10].replace('-', '')}", (desc[:1].upper() + desc[1:])[:200] or f"Lotto {n}", url)
+            a.update(descrizione=f"Lotto {n} dell'elenco. Offerte in sala oppure online con l'app KrusoK Aste. {desc}"[:600], prezzo_base=numero(prezzo), scadenza=quando,
+                     # l'app chiude le offerte online alle 12:30 dello stesso giorno (così in tutte le aste di settembre e dicembre 2026)
+                     termine=quando[:10] + "T12:30" if quando[11:] > "12:30" else None,
+                     citta=citta, provincia=citta, regione=SEDI_PEGNO.get(citta, ""), tribunale=f"ProntoPegno {citta} · asta dei pegni".replace("  ", " "),
+                     procedura=f"polizza {polizza}/{prog}", lotto=f"Lotto {n}", categoria_portale="Preziosi")
+            lotti[a["id"]] = a
+    return quando, citta, list(lotti.values())
+
+
+def oro_pieno(a: dict) -> bool:
+    """True se dal testo il lotto è tutto oro (niente orologi, argento, oro basso, metallo) e senza pietre, che pesano
+    ma non sono oro: solo lì il conto a peso ha senso."""
+    t = a.get("titolo") or ""
+    return bool(re.search(r"\boro\b", t, re.I)) and not RX_NON_ORO_PIENO.search(t)
+
+
+def _testo_pdf(dati: bytes) -> str:
+    import io
+    from pypdf import PdfReader
+    return "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(dati)).pages)
+
+
+def prontopegno_scarica(s, vuoto, memoria: dict, esistenti: dict, adesso: dt.datetime, pausa: float = 0.5, log=print):
+    """Lotti degli elenchi in calendario non ancora passati. Ogni PDF si scarica una volta: memoria = {url: {"fine", "ids"}},
+    i lotti già letti si riprendono da `esistenti`. Il calendario resta collegato al PDF dell'asta precedente finché
+    non esce quello nuovo: conta la data scritta nell'elenco, non quella della pagina."""
+    r = s.get(PRONTOPEGNO, timeout=40)
+    r.raise_for_status()
+    url = [u for u in dict.fromkeys(html.unescape(x) for x in re.findall(r"https://[^\"'\s<>]+?\.pdf", r.text)) if "asta" in u.rsplit("/", 1)[-1].lower()]
+    ora, letti, rotti = adesso.strftime("%Y-%m-%dT%H:%M"), 0, []
+    for u in url[:15]:
+        rec = memoria.get(u)
+        if rec is None:
+            time.sleep(pausa)
+            try:
+                p = s.get(u, timeout=60)
+                p.raise_for_status()
+                quando, citta, lotti = pegno_elenco(_testo_pdf(p.content), u, vuoto)
+                if not quando or not lotti:
+                    raise ValueError("elenco non riconosciuto")
+            except Exception as e:  # noqa: BLE001
+                rotti.append(f"{u.rsplit('/', 1)[-1]}: {type(e).__name__}")
+                continue
+            rec = memoria[u] = {"fine": quando, "citta": citta, "ids": [a["id"] for a in lotti] if quando > ora else []}
+            letti += 1
+            if quando > ora:
+                log(f"  ProntoPegno: nuovo elenco {citta} {quando}: {len(lotti)} lotti")
+                yield from lotti
+        elif rec["fine"] > ora:
+            yield from (dict(esistenti[i]) for i in rec["ids"] if i in esistenti)
+    for u in [u for u in memoria if u not in url]:
+        del memoria[u]
+    aperti = sum(1 for x in memoria.values() if x["fine"] > ora)
+    log(f"  ProntoPegno: {len(url)} elenchi in calendario, {letti} letti adesso, {aperti} aste ancora da fare")
+    if rotti:
+        raise RuntimeError("elenchi non letti: " + ", ".join(rotti[:4]))
 
 
 # ---------------------------------------------------------------- email di avviso dei portali

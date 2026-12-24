@@ -118,6 +118,80 @@ n1 = M.pegni_in_chiusura({}, list(u.values()), set(), 115.0, ORA, {}, reg)
 n2 = M.pegni_in_chiusura({}, list(u.values()), set(), 115.0, ORA, {}, reg)
 ok((n1, n2) == (1, 0) and "€ 1.250" in TG[0] and "(68%)" in TG[0] and "diritti d'asta esclusi" in TG[0], "messaggio unico per lotto, con prezzo attuale e avvertenza")
 
+print("2b. ProntoPegno (elenchi PDF)")
+def pdf_elenco(righe):
+    """PDF fatto come quelli veri (Microsoft Print To PDF): font CID, testo in <hex>, colonne separate solo dalla spaziatura."""
+    esa = lambda t: "6.0".join(f"<{(0x242 if c == '€' else ord(c) - 29):04X}>" for c in t)  # noqa: E731
+    ops = ["0.75 0 0 -0.75 0 841.92 cm"]
+    for x, y, pezzi in righe:
+        ops.append(f"BT\n0 Tr\n/F1 12.48 Tf\n1 0 0 -1 {x} {y} Tm\n[" + "-3634.0".join(esa(p) for p in pezzi) + "] TJ\nET")
+    cmap = ("/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /X def /CMapType 2 def\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+            "1 beginbfrange <0003> <0061> <0020> endbfrange\n1 beginbfchar <0242> <20AC> endbfchar\nendcmap end end")
+    fl = lambda s: f"<< /Length {len(s.encode('latin-1'))} >>\nstream\n{s}\nendstream"  # noqa: E731
+    ogg = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+           "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.32 841.92] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>", fl("\n".join(ops)),
+           "<< /Type /Font /Subtype /Type0 /BaseFont /Arial /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 7 0 R >>",
+           "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Arial /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 556 >>", fl(cmap)]
+    out, pos = "%PDF-1.7\n", []
+    for i, o in enumerate(ogg, 1):
+        pos.append(len(out)); out += f"{i} 0 obj\n{o}\nendobj\n"
+    x = len(out)
+    out += f"xref\n0 {len(ogg) + 1}\n0000000000 65535 f \n" + "".join(f"{p:010d} 00000 n \n" for p in pos) + f"trailer << /Size {len(ogg) + 1} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF"
+    return out.encode("latin-1")
+def elenco(data):
+    return pdf_elenco([(28, 177, ["Sede asta : Filiale di via A. Depretis, 102-108 - Napoli"]), (104, 213, [f"ELENCO DEGLI OGGETTI POSTI IN VENDITA ALL'ASTA DEL {data} DALLE ORE 14:00"]),
+        (31, 248, ["Numero "]), (39, 264, ["Lotto "]), (98, 248, ["Numero "]), (100, 264, ["Polizza"]), (169, 254, ["Progressivo"]), (236, 255, [" Base Asta Descrizione"]),
+        (51, 280, ["1"]), (97, 279.5, ["2726582", "1", "2.600,00 €", "spilla oro diamanti pietre g 43"]),
+        (51, 298, ["2"]), (97, 297.5, ["2729786", "1", "625,00 €", "fede oro g 9.5"]),
+        (47, 678, ["25"]), (97, 677.5, ["2752022", "12", "1.500,00 €"]), (309, 670, ["20 orecchini oro parte basso argento metallo g 146.3 - "]), (309, 686, ["catenina argento fuori peso"]),
+        (47, 709, ["26"]), (97, 708, ["2752022", "13", "90,00 €", "ciondolo oro - g 1.2"]),
+        (47, 733, ["27"]), (97, 733, ["2752024", "1", "4.500,00 €", "orologio Rolex Datejust acciaio g 60"]),
+        (47, 750, ["28"]), (97, 750, ["2752025", "1", "700,00 €", "collana oro g 12"]),
+        (28, 790, ["Con riserva di errori di stampa e di composizione."]), (27, 807, ["IL PRESENTE ELENCO NON E' DEFINITIVO"]), (28, 847, ["RILANCI FISSI"]), (28, 867, ["Euro     5 per offerte fino a Euro 250"])])
+NUOVO, VECCHIO = "https://cdn.x/20270115_Asta_Napoli.pdf", "https://cdn.x/20261124_Asta_Milano.pdf"
+SCARICATI = []
+class SessPP:
+    headers = {}
+    def get(self, url, **k):
+        if url == fonti.PRONTOPEGNO:
+            return R(f'<a href="{VECCHIO}"></a><a href="{NUOVO}"></a><a href="https://cdn.x/Codice%20Etico.pdf"></a>')
+        SCARICATI.append(url)
+        r = R(); r.content = elenco(it(g(20)) if url == NUOVO else "24/11/2025")
+        return r
+mem = {}
+u = list(fonti.prontopegno_scarica(SessPP(), M.vuoto, mem, {}, ORA, log=M.log))
+per = {a["lotto"]: a for a in u}
+ok(set(per) == {"Lotto 1", "Lotto 2", "Lotto 25", "Lotto 26", "Lotto 27", "Lotto 28"} and all(a["scadenza"] == g(20) for a in u), "elenco letto: tutti i lotti, con la data della vendita")
+ok([per[f"Lotto {n}"]["prezzo_base"] for n in (1, 2, 25, 26, 27, 28)] == [2600, 625, 1500, 90, 4500, 700] and per["Lotto 1"]["citta"] == "Napoli", "prezzi giusti anche con le colonne attaccate")
+ok(per["Lotto 25"]["titolo"].endswith("catenina argento fuori peso") and per["Lotto 28"]["titolo"] == "Collana oro g 12", "descrizioni su due righe unite, piè di pagina fuori")
+ok(len(SCARICATI) == 2 and mem[VECCHIO]["ids"] == [], "elenco dell'asta già passata: riconosciuto dalla data scritta dentro, ignorato")
+v = list(fonti.prontopegno_scarica(SessPP(), M.vuoto, mem, {a["id"]: a for a in u}, ORA, log=M.log))
+ok(len(v) == 6 and len(SCARICATI) == 2, "giro dopo: nessun PDF riscaricato, i lotti restano")
+for x in u:
+    x["categoria"] = "orologi_gioielli"
+    F.tieni(x)
+    if fonti.oro_pieno(x):
+        x["stima_oro"] = extra.stima_preziosi(x["titolo"], {"oro": 109.5, "argento": 1.2})
+ok(per["Lotto 27"]["lista"] == ["Orologi"] and not per["Lotto 2"]["lista"] and per["Lotto 2"]["stima_oro"]["valore"] == 780 and "stima_oro" not in per["Lotto 25"],
+   "Rolex nella tua lista; valore a peso solo per i lotti tutti d'oro")
+TG.clear()
+reg = extra.Registro({})
+n = [M.elenchi_pegni({"prontopegno": mem}, u, 109.5, ORA, reg) for _ in range(2)]
+ok(n == [1, 0] and "Rolex" in TG[0] and "Collana oro g 12" in TG[0] and "71%" in TG[0] and "Fede oro" not in TG[0], "un messaggio solo per elenco: marche e oro sotto l'80%")
+AVV1 = []
+M.telegram_avviso = lambda a, r, c=None: AVV1.append(a["id"]) or []
+M.manda_avvisi({}, {}, u, u, [], [], extra.Registro({}), "subito", ORA)
+ok(not AVV1, "nessun avviso lotto per lotto")
+try:
+    class Rotta(SessPP):
+        def get(self, url, **k):
+            r = super().get(url, **k); r.content = b"%PDF-rotto"
+            return r
+    list(fonti.prontopegno_scarica(Rotta(), M.vuoto, {}, {}, ORA, log=M.log)); rotto = False
+except RuntimeError:
+    rotto = True
+ok(rotto, "PDF cambiato o illeggibile: la fonte risulta guasta, non \"zero lotti\"")
+
 print("3. email dei portali")
 HTML = """<html><body><a href="https://www.gobid.it/privacy">Privacy</a><table>
 <tr><td><a href="https://www.gobid.it/it/lotto/111?utm_source=mail"><img src="https://cdn/x.jpg" alt=""></a>
@@ -174,7 +248,7 @@ for t, atteso in (("LOTTO 83A - MOTOCICLO APRILIA TG. AM75625PROVVISTA DI CHIAVE
 
 print("6. PVP: tipi mai letti e lotti dal titolo generico")
 cfg = {"categorie": {"auto_moto": True}, "lista": [{"nome": "Orologi", "parole": ["rolex"]}],
-       "fonti": {"demanio": False, "industrial_discount": False, "astebusiness": False, "gobid": False, "affide": False},
+       "fonti": {"demanio": False, "industrial_discount": False, "astebusiness": False, "gobid": False, "affide": False, "prontopegno": False},
        "avvisi": [{"nome": "Auto", "categorie": ["auto_moto"]}], "occasioni": {"punti_min": 3}, "riepilogo_ora": None}
 def annuncio(n, t, tipo="MOBILI", cat="ALTRA_CATEGORIA"):
     return {"id": n, "tipoLotto": tipo, "categoriaLotto": cat, "descLotto": t, "dataPubblicazione": g(0)[:10], "dataOraVendita": g(25), "prezzoBaseAsta": 1000,

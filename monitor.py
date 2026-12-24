@@ -8,7 +8,7 @@ Fonti:
   - PVP  (Portale Vendite Pubbliche, Ministero della Giustizia) — API JSON pubblica
   - Gobid (gobid.it) — letto dal PC di casa (cartella pc/), caricato in gobid/gobid.json
   - Agenzia del Demanio, Industrial Discount
-  - AsteBusiness (lotto per lotto), Affide (aste dei pegni), email di avviso dei portali: fonti.py
+  - AsteBusiness (lotto per lotto), Affide e ProntoPegno (aste dei pegni), email di avviso dei portali: fonti.py
 
 Variabili d'ambiente (segreti GitHub):
   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID  (se mancano, gli avvisi vengono saltati)
@@ -41,7 +41,7 @@ CONFIG_FILE = ROOT / "config.yaml"
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 TZ = extra.TZ   # Europe/Rome, ora legale compresa
-VERSIONE = "3.1"
+VERSIONE = "3.2"
 
 CATEGORIE_LABEL = {
     "auto_moto": "Auto e moto",
@@ -92,6 +92,7 @@ def testo_di(a) -> str:
     return " ".join(x for x in (a.get("titolo"), a.get("descrizione"), a.get("beni")) if x)
 
 
+PEGNI = ("Affide", "ProntoPegno")
 RX_METALLO = re.compile(r"\b(?:in |d['’])?(?:oro|argento|platino)\b(?:\s+(?:giallo|bianco|rosa|rosso|e|\d+\s*(?:kt?|carati)?\b|kt|carati))*", re.I)
 
 
@@ -99,7 +100,7 @@ def testo_ricerca(a) -> str:
     """Testo su cui si cercano la tua lista e le parole chiave. Nelle aste dei pegni OGNI lotto è "oro giallo 18 kt":
     lì il metallo non fa scattare la lista (ci pensa l'avviso sui pegni in chiusura), marche e monete sì."""
     t = testo_di(a)
-    return RX_METALLO.sub(" ", t) if a.get("fonte") == "Affide" else t
+    return RX_METALLO.sub(" ", t) if a.get("fonte") in PEGNI else t
 
 
 def categoria_pvp(cat_pvp: str, testo: str, tipo: str = "MOBILI") -> str:
@@ -119,7 +120,7 @@ def riclassifica(a):
     """Lotti già in dashboard, classificati con le regole vecchie: li sposta nelle categorie nuove."""
     if a.get("categoria") == "immobili":
         return
-    if a.get("fonte") == "Affide" or a.get("tipo_pvp"):
+    if a.get("fonte") in PEGNI or a.get("tipo_pvp"):
         return
     nuova = classifica_testo(testo_di(a), mobile=True)
     if nuova in NUOVE_CATEGORIE:
@@ -1108,7 +1109,7 @@ def valuta_occasione(a, storico: dict, occ_cfg: dict, oggi_iso: str):
             storico[k] = [a["prezzo_base"], oggi_iso] if not h else [max(h[0], a["prezzo_base"]), h[1]]
     so = a.get("stima_oro")
     # nelle aste dei pegni la base è quasi sempre al 75% del metallo: lì "occasione" è solo ciò che sta ben sotto
-    soglia_oro = float(occ_cfg.get("sotto_valore_oro_pegni", 0.60) if a["fonte"] == "Affide" else occ_cfg.get("sotto_valore_oro", 0.85))
+    soglia_oro = float(occ_cfg.get("sotto_valore_oro_pegni", 0.60) if a["fonte"] in PEGNI else occ_cfg.get("sotto_valore_oro", 0.85))
     sotto_oro = bool(so and a.get("prezzo_base") and a["prezzo_base"] <= so["valore"] * soglia_oro)
     if sotto_oro:
         motivi.append(f"prezzo base sotto il valore del metallo (≈ {euro(so['valore'])})")
@@ -1612,6 +1613,52 @@ def pegni_in_chiusura(stato, tenute, seguite, prezzo_oro, adesso, cfg, registro)
     return len(buoni)
 
 
+def prontopegno(stato: dict, adesso, esistenti: dict):
+    s = session()
+    s.headers["User-Agent"] = fonti.UA
+    for a in fonti.prontopegno_scarica(s, vuoto, stato.setdefault("prontopegno", {}), esistenti, adesso, log=log):
+        a["categoria"] = "orologi_gioielli"
+        yield a
+
+
+def elenchi_pegni(stato, tenute, prezzo_oro, adesso, registro) -> int:
+    """Un messaggio per ogni nuovo elenco ProntoPegno (circa 300 lotti): le tue marche e l'oro con la base più bassa
+    rispetto al suo valore. I singoli lotti non mandano avvisi: sarebbero decine per asta."""
+    n, ora = 0, adesso.strftime("%Y-%m-%dT%H:%M")
+    for url, rec in (stato.get("prontopegno") or {}).items():
+        chiave = extra.Registro.chiave("elenco", url.rsplit("/", 1)[-1])
+        ids = set(rec.get("ids") or [])
+        lotti = [a for a in tenute if a["id"] in ids]
+        if not lotti or rec["fine"] <= ora or registro.gia(chiave):
+            continue
+
+        def riga(a, coda=""):
+            return f"• {html.escape(a.get('lotto') or '')} · <b>{euro(a['prezzo_base'])}</b> · {html.escape(titolo_breve(a['titolo'], 70))}{coda}"
+        miei = sorted((a for a in lotti if a.get("lista") and a.get("prezzo_base")), key=lambda a: a["prezzo_base"])
+        oro = sorted((a["prezzo_base"] / a["stima_oro"]["valore"], a["id"], a) for a in lotti
+                     if a.get("prezzo_base") and a.get("stima_oro") and a["stima_oro"]["valore"] > 0 and fonti.oro_pieno(a))
+        # sotto metà del valore quasi sempre il conto è sbagliato (pietre pesanti, peso scritto male): non si propone
+        oro = [x for x in oro if 0.5 <= x[0] <= 0.80][:8]
+        quando = f"{rec['fine'][8:10]}/{rec['fine'][5:7]} ore {rec['fine'][11:16]}"
+        righe = [f"💍 <b>ProntoPegno {html.escape(rec.get('citta') or '')} · asta del {quando}</b>",
+                 f"È uscito l'elenco: <b>{len(lotti)}</b> lotti. Online di norma si offre fino alle 12:30 con l'app KrusoK Aste."]
+        if miei:
+            righe += ["", f"⌚ <b>Nella tua lista ({len(miei)})</b>"] + [riga(a) for a in miei[:20]]
+            if len(miei) > 20:
+                righe.append(f"…e altri {len(miei) - 20} in dashboard")
+        if oro:
+            righe += ["", f"🪙 <b>Oro con la base più bassa</b> (oro {prezzo_oro:.0f} €/g, se è 18 kt)"] + [riga(a, f" · {round(r * 100)}% dell'oro") for r, _, a in oro]
+        while len("\n".join(righe)) > 3600:
+            righe.pop()
+        righe += ["", f"<a href=\"{html.escape(url)}\">Elenco completo (PDF)</a>"]
+        if telegram_invia("\n".join(righe)):
+            registro.segna(chiave)
+            n += 1
+    if n:
+        log(f"  Elenchi ProntoPegno segnalati: {n}")
+    return n
+
+
 def occasioni_gia_aperte(aste, adesso, massimo: int = 20) -> bool:
     ora = adesso.strftime("%Y-%m-%dT%H:%M")
     aperte = [a for a in aste if (extra.limite(a) or "9999") > ora and not extra.ritirata(a)]
@@ -1636,13 +1683,15 @@ def manda_avvisi(cfg, stato, tenute, nuovi, tardive, regole, registro, modalita,
     """Avvisi sui lotti: lista, arretrati della lista, coda del giro prima, nuovi, occasioni scoperte dopo.
     Quelli oltre il massimo e quelli che Telegram non ha accettato vanno in stato["coda_avvisi"] e partono
     al giro dopo (prima si perdevano). La coda scade dopo 3 giorni o quando l'asta non è più in dashboard."""
+    # i lotti ProntoPegno arrivano insieme, in un messaggio per asta (elenchi_pegni)
+    nuovi, tardive = ([a for a in x if a["fonte"] != "ProntoPegno"] for x in (nuovi, tardive))
     per_id = {a["id"]: a for a in tenute}
     gia_lista = set(stato.get("lista_avvisati") or [])
     id_nuovi = {a["id"] for a in nuovi}
     scade = (adesso - dt.timedelta(days=3)).strftime("%Y-%m-%dT%H:%M")
     coda = [c for c in stato.get("coda_avvisi") or [] if c.get("id") in per_id and (c.get("il") or "") >= scade]
     # lotti della lista mai segnalati (anche se pubblicati prima dell'avvio o prima di aggiungere la voce)
-    arretrati = [a for a in tenute if a.get("lista") and a["id"] not in gia_lista and a["id"] not in id_nuovi]
+    arretrati = [a for a in tenute if a.get("lista") and a["id"] not in gia_lista and a["id"] not in id_nuovi and a["fonte"] != "ProntoPegno"]
     freschi = [per_id[a["id"]] for a in nuovi if a["id"] in per_id]
     if modalita == "riepilogo":
         freschi = [a for a in freschi if a.get("lista")]       # il resto arriva nel riepilogo del mattino
@@ -1858,6 +1907,7 @@ def main():
     raccogli("Industrial Discount", inddisc_scarica(session(), ultimo_id, "Industrial Discount" not in inizializzate))
     raccogli("AsteBusiness", astebusiness_scarica(session()), completo=True)
     raccogli("Affide", affide(stato, adesso_dt, cfg, esistenti), completo=True)
+    raccogli("ProntoPegno", prontopegno(stato, adesso_dt, esistenti), completo=True)
     posta_u, posta_p = os.environ.get("POSTA_UTENTE", "").strip(), os.environ.get("POSTA_PASSWORD", "").strip()
     if posta_u and posta_p and attiva("email"):
         inizializzate.add("Email")
@@ -2025,8 +2075,10 @@ def main():
                 a["stima_oro"] = {"valore": round(a["oro_fino"] * prezzi_met["oro"]), "grammi_fini": a["oro_fino"], "metallo": "oro",
                                   "dettaglio": f"{a['oro_fino']:g} g di oro fino (dichiarati) a € {prezzi_met['oro']:.2f}/g".replace(".", ",")}
             continue
+        if a["fonte"] == "ProntoPegno" and not fonti.oro_pieno(a):
+            continue
         if a["categoria"] in ("orologi_gioielli", "collezionismo", "altro") and prezzi_met:
-            st = extra.stima_preziosi(testo_di(a), prezzi_met)
+            st = extra.stima_preziosi(a["titolo"] if a["fonte"] == "ProntoPegno" else testo_di(a), prezzi_met)
             if st:
                 a["stima_oro"] = st
     for a in tenute:
@@ -2128,6 +2180,10 @@ def main():
                 and stato.get("ultimo_riepilogo") != oggi_d.isoformat():
             if telegram_invia(extra.riepilogo(tenute, adesso_dt, euro)):
                 stato["ultimo_riepilogo"] = oggi_d.isoformat()
+        try:
+            elenchi_pegni(stato, tenute, prezzi_met.get("oro") or 0, adesso_dt, registro)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
         # pegni in chiusura che costano ancora meno dell'oro che contengono
         try:
             pegni_in_chiusura(stato, tenute, seguite, prezzi_met.get("oro"), adesso_dt, cfg, registro)
