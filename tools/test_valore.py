@@ -47,10 +47,46 @@ t = V.stima("Volkswagen Tiguan", 2024, 9500, OGGI)
 al_tetto = V.stima("Volkswagen Tiguan", 2024, t["tetto"], OGGI)
 ok(24 <= al_tetto["pct"] <= 27, f"offrendo il tetto resta il 25%: {al_tetto['pct']}%")
 
+print("4b. frasi vere che ingannavano (PVP, 24 dicembre 2026)")
+S = lambda testo, anno=None, off=1000: V.stima(testo, anno, off, OGGI)
+no = [("Autocarro Peugeot Expert TG FM099SL, imm. 11/2022, km non rilevabili a causa del motore dichiaratamente fuso", "motore dichiaratamente fuso"),
+      ("cessione del contratto di locazione finanziaria con subentro, Mercedes-Benz GLC 250 d anno 2017", "contratto di leasing"),
+      ("Lotto 1: MOTOCICLO CAGIVA, MOTOCICLO KAWASAKI, AUTOVEICOLO PEUGEOT 208 anno 2016", "tre mezzi insieme"),
+      ("Autocarro Fiat Ducato targa FH197YK anno 2017 e Autocarro Fiat Doblo targa FM164SG", "due targhe"),
+      ("Autoveicolo Fiat Panda anno 2020 nuda proprietà", "nuda proprietà"), ("Autovettura Audi A4 anno 2018 distrutta da incidente", "distrutta")]
+for testo, cosa in no:
+    ok(S(testo) is None, f"non stimato: {cosa}")
+r = S("Autovettura marca Volkswagen modello Golf immatricolata il 27/06/2019. Se possibile procedere a radiazione per esportazione o radiazione per demolizione prima del trasferimento.")
+ok(r and not r["note"][1:], "la frase di rito sulla demolizione non scarta un'auto sana")
+ok(any("fermo" in n for n in S("LOTTO 2: Autovettura Toyota Aygo X, immatricolazione 20/10/2023, km. 73.400, gravata da n.2 fermi amministrativi")["note"]), "fermo amministrativo: stimata, con avviso")
+ok(S("Autocarro Ford Transit targa FR979VR del 2018 con 201605 Km Autocarro Ford Transit targa FR979VR del 2018", 2018)["km"] == 201605, "i chilometri non sono i numeri della targa")
+ok(S("Autoveicolo, marca Volkswagen, modello golf, immatricolata 27/06/2016, cilindrata 1.598 cc, Kw 81, K.m 243.825, alimentazione gasolio")["km"] == 243825, "K.m 243.825")
+ok(S("PEUGEOT 3008 ANNO IMMATRICOLAZIONE 2017 SEGNA 109.732 KMSONO A CARICO DELL'ACQUIRENTE EURO 170")["km"] == 109732, "109.732 KMSONO: parole incollate")
+r = S("AUDI Q2 Marca AudiModello Q2Anno 2020Km 205.172Carburante DieselCilindrata 1598. Rilevati danni nella zona anteriore")
+ok(r and r["anno"] == 2020 and r["km"] == 205172 and any("danni" in n for n in r["note"]), "campi incollati: anno, km e danni letti")
+r = S("AUTOVETTURA AUDI A1; IMMATRICOLATA NEL 2017 ALL'ESTERO; PRIMA IMMATRICOLAZIONE IN ITALIA NEL 2021; KM RILEVATI CIRCA 229387 DIRITTI 6% PIU' IVAIVA SU AGGIUDICAZIONE NO", 2021)
+ok(r["anno"] == 2017 and r["dir"] == 6 and r["iva"] is False, "immatricolata all'estero: vale il primo anno; diritti e IVA letti nell'annuncio")
+ok(S("Autocarro Renault Master dci80 targato EP892YD, data immatricolazione 27 dicembre 2002") is None, "ritargata: vale il 2002, non l'anno della targa")
+ok(S("Ford Fiesta, 2016, km 221.052, Benzina")["anno"] == 2016 and S("MOTOVEICOLO PIAGGIO BEVERLY 300, IMM. 7/21")["anno"] == 2021, "\"Fiesta, 2016,\" e \"IMM. 7/21\"")
+a, b = S("Jeep Compass anno 2022, km 32.013", 2022), S("Jeep Compass anno 2022, km 32.013, IL VEICOLO RISULTA GRANDINATO", 2022)
+ok(b["v"] < a["v"] and S("Jeep Compass anno 2022, km 32.013, senza danni", 2022)["v"] == a["v"], "grandinato: vale meno; \"senza danni\": no")
+ok(any("chiavi" in n for n in S("Volvo XC90 anno 2013 km 362.812, non presenti chiavi e documenti")["note"]), "non presenti chiavi e documenti")
+for testo, anno, basso, alto in [("Audi RS6 Avant quattro km 46.379", 2023, 88000, 115000), ("AUTOVETTURA AUDI RS3 KM SEGNATI: 134.269", 2017, 28000, 33000), ("Porsche Macan 2.0, km 98.000", 2019, 41000, 49000)]:
+    r = S(testo, anno)
+    ok(basso * 0.85 <= r["v"] <= alto * 1.15, f"sportive: {testo[:24]} {r['v']} (annunci {basso}-{alto})")
+P = lambda cat, titolo: V.affare({"categoria": cat, "prezzo_base": 500, "stima": 50000, "titolo": titolo}, titolo, None, OGGI)
+ok(P("macchinari", "Componenti elettronici") is None and P("altro", "Terreni agricoli") is None and P("nautica", "Gommone")["da"] == "perizia", "la perizia di arredi, scorte e terreni non fa un affare")
+
+M_ = lambda t: (V.modello(V.pulisci(t)) or (0, 0))[1]
+ok(M_("Furgone Opel Combo 1.5 DCI targa FT720LL. Si inviano gli interessati a richiedere informazioni") == M_("Opel Combo"), "\"si inviano gli interessati\" non è una Mercedes Viano")
+ok(M_("Autovettura Volkswagen Passat tg AB123CD altezza 208 cm") == M_("Volkswagen Passat") and M_("Volvo XC40") != M_("Volvo C40") and M_("Fiat 500 L") != M_("Fiat 500"), "vince il modello scritto per primo, e tra due vicini il più specifico")
+
 print("5. nomi leggibili")
 for t, n in [("(Lotto n.2) - Autovettura marca JEEP modello COMPASS , immatricolata il 18.01.2021", "JEEP COMPASS"),
              ("Volkswagen Tiguan - vendita telematica sulla piattaforma www.gobid.it n.34704", "Volkswagen Tiguan"),
              ("Motociclo - Honda Forza 350 - FP 95782", "Honda Forza 350"), ("Lotto unico", ""),
+             ("LOTTO 4.4 - Autovettura diesel - Renault Captur - GD 492 SW", "Renault Captur"), ("Autovettura BMW – MINI ONE targata FV704DC", "MINI ONE"),
+             ("Autovettura Fiat Tipo targata GE453FR, immatricolata il 26/02/2021", "Fiat Tipo"), ("Liquidazione - AUTOCARRO PER TRASPORTO COSE - USO PROPRIO FIAT DUCATO TARGATO GC023JV", "FIAT DUCATO"),
              ("N 1 AUTOVETTURA FORD KUGA TARGATA GX046GX, IMMATRICOLAZIONE 18/11/2024", "FORD KUGA")]:
     ok(V.nome_mezzo(t) == n, f"{t[:50]!r} -> {V.nome_mezzo(t)!r}")
 
@@ -62,6 +98,11 @@ for a in aste:
     a["affare"] = V.affare(a, a["titolo"], a["_y"], OGGI)
 ids = lambda c="": [a["id"] for a in extra.classifica(aste, dt.datetime(2026, 12, 24), c)]
 ok(set(ids()) == {"buona", "moto"}, "solo aperti e davvero sotto il valore")
+due = [L("d1", "Autocarro Ford Transit targa FN544PA", 2500, 2018), L("d2", "Lotto 1 Ford Transit furgone FN544PA", 2000, 2018)]
+for a in due:
+    a["affare"] = V.affare(a, a["titolo"], 2018, OGGI)
+extra.segna_doppioni(due)
+ok([a["id"] for a in extra.classifica(due, dt.datetime(2026, 12, 24))] == ["d2"] and due[0]["affare"].get("dup") and not due[1]["affare"].get("dup"), "stesso mezzo in due annunci: resta il migliore")
 ok(ids("moto") == ["moto"] and ids("vicino") == ["buona"] and ids("tiguan") == ["buona"] and ids("case") == [], "filtri moto, vicino, parola, case")
 
 print("\nTUTTO OK" if not ERR[0] else f"\n{ERR[0]} CONTROLLI FALLITI")

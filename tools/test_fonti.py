@@ -297,5 +297,33 @@ ok(len(dig) == 1 and "15 affari" in dig[0] and len(dig[0]) < 4000 and not any(i.
 d, per = giro()
 ok(not AVV and not TG and 2 not in APERTE and "pvp-1" in per, "giro dopo: niente ripetuto, il lotto generico non si riapre")
 
+print("7. PVP che non risponde, e schede lette una volta sola")
+_carica = M.carica_impostazioni
+M.carica_impostazioni = lambda: {**_carica(), "pausa_riprova_pvp": 0}
+giu = [1]
+def a_singhiozzo(s, tipo, dal, c=None):
+    if giu[0]:
+        giu[0] -= 1
+        raise M.requests.ConnectTimeout("timed out")
+    yield from scarica(s, tipo, dal, c)
+M.pvp_scarica = a_singhiozzo
+DATI["MOBILI"].append(annuncio(6, "Autovettura Fiat Panda anno 2021", cat="AUTOVEICOLI_E_CICLI"))
+d, per = giro()
+ok(d["fonti"]["PVP"]["ok"] and "pvp-6" in per and 6 in APERTE, "cade al primo tentativo: ripreso in fondo allo stesso giro")
+d, per = giro()
+ok(6 not in APERTE and 1 not in APERTE and per["pvp-6"]["beni_v"] == 2, "le schede già lette non si rileggono a ogni giro")
+giu[0] = 99
+d["stato"]["ultimo_ok"]["PVP"] = g(-1)
+(tmp / "aste.json").write_text(json.dumps(d))
+try:
+    giro()
+    fallito = False
+except SystemExit:
+    fallito = True                         # era l'unica fonte accesa: il giro si dichiara fallito
+d = json.loads((tmp / "aste.json").read_text())
+ok(fallito and "non risponde" in d["fonti"]["PVP"]["errore"] and any(a["id"] == "pvp-6" for a in d["aste"]) and d["stato"]["ultimo_ok"]["PVP"] == g(-1),
+   "giù per tutto il giro: lotti tenuti, errore comprensibile, si ripartirà dall'ultima lettura riuscita")
+ok(M.anno_bene("Autovettura Volvo XC40, km 84885. Le visioni non potranno essere effettuate dal 22 Dicembre 2026") is None, "\"potranno … 2026\" non è l'anno del mezzo")
+
 print("\nTUTTO OK" if not ERR[0] else f"\n{ERR[0]} CONTROLLI FALLITI")
 sys.exit(1 if ERR[0] else 0)

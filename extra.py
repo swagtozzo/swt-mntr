@@ -601,6 +601,35 @@ def controlla_fonti(esito: dict, errori: dict, invia, soglia: int = 3):
 TIPI_AFFARE = {"moto": ("m",), "scooter": ("m",), "auto": ("a",), "macchine": ("a",), "furgoni": ("v",), "furgone": ("v",), "autocarri": ("v",)}
 
 
+def stesso_mezzo(a: dict) -> str:
+    """Impronta del bene: telaio, poi targa intera, poi testo e prezzo."""
+    t = " ".join(str(a.get(k) or "") for k in ("titolo", "descrizione", "beni")).upper()
+    m = re.search(r"\b(?=[A-HJ-NPR-Z0-9]*\d{4})[A-HJ-NPR-Z]{2}[A-HJ-NPR-Z0-9]{15}\b", t) or \
+        re.search(r"\b[A-HJ-NPR-TV-Z]{2} ?\d{3} ?[A-HJ-NPR-TV-Z]{2}\b", t)
+    return re.sub(r"\s", "", m.group(0)) if m else re.sub(r"\W+", "", t)[:160] + str(a.get("prezzo_base"))
+
+
+def senza_doppioni(aste: list) -> list:
+    """Dal più conveniente. Lo stesso mezzo pubblicato due volte (due date, due portali) resta una volta, con l'annuncio migliore."""
+    visti, unici = set(), []
+    for a in sorted(aste, key=lambda a: (-a["affare"]["score"], limite(a) or "9999")):
+        k = stesso_mezzo(a)
+        if k not in visti:
+            visti.add(k)
+            unici.append(a)
+    return unici
+
+
+def segna_doppioni(aste: list):
+    """a["affare"]["dup"] sui doppioni di uno stesso mezzo: la dashboard li mostra nell'elenco ma non tra gli affari."""
+    con = [a for a in aste if a.get("affare")]
+    buoni = {id(a) for a in senza_doppioni(con)}
+    for a in con:
+        a["affare"].pop("dup", None)
+        if id(a) not in buoni:
+            a["affare"]["dup"] = True
+
+
 def classifica(aste: list, adesso: dt.datetime, cosa: str = "") -> list:
     """Lotti aperti dal più conveniente. `cosa`: moto, auto, furgoni, case, oro, vicino, o una parola del titolo."""
     ora, cosa = adesso.strftime("%Y-%m-%dT%H:%M"), (cosa or "").strip().lower()
@@ -627,7 +656,7 @@ def classifica(aste: list, adesso: dt.datetime, cosa: str = "") -> list:
         elif cosa and cosa not in " ".join(str(a.get(k) or "") for k in ("titolo", "descrizione", "citta", "regione")).lower():
             continue
         out.append(a)
-    return sorted(out, key=lambda a: -a["affare"]["score"])
+    return senza_doppioni(out)
 
 
 def riga_affare(a: dict, euro, titolo) -> str:

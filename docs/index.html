@@ -209,7 +209,7 @@ aside{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;paddi
 .affn b{display:block;font-size:19px;font-weight:700}.affn span{font-size:12px;color:var(--ink2);line-height:1.25;display:block}
 .affn .stop{background:var(--ink);color:var(--paper)}.affn .stop span{color:inherit;opacity:.8}
 .affw{margin:8px 0;padding:0;list-style:none;font-size:13.5px;color:var(--amber)}
-@media (max-width:640px){.tops{grid-auto-columns:78%}.affn b{font-size:16.5px}.affn div{padding:9px}}
+@media (max-width:640px){.resbar .count{font-size:12.5px}.resbar{gap:6px}.resbar .sortsel{min-width:0;max-width:108px}.toph h2{font-size:17px}.tops{grid-auto-columns:78%}.affn b{font-size:16.5px}.affn div{padding:9px}}
 .card{background:var(--surface);border-radius:var(--r);box-shadow:var(--shadow);border:1px solid transparent;overflow:hidden;display:flex;flex-direction:column;cursor:pointer;position:relative;text-align:left;padding:0;width:100%}
 .card:hover{border-color:var(--line)}
 .card.fav{border-color:var(--tag)}
@@ -955,7 +955,7 @@ function card(a){
 /* ---------- affari: valore stimato, costo tutto compreso, tetto ---------- */
 const DA = {usato:'usato simile', oro:'valore dell\'oro', perizia:'perizia'};
 const kmTxt = n => n == null ? '' : n.toLocaleString('it-IT', {useGrouping:'always'}) + ' km';
-const eAffare = (a, now) => !!a.affare && a.affare.pct >= 25 && a.affare.margine >= 300 && a.categoria !== 'immobili' && !ritirata(a) && (!a._l || parseD(a._l) > now);
+const eAffare = (a, now) => !!a.affare && !a.affare.dup && a.affare.pct >= 25 && a.affare.margine >= 300 && a.categoria !== 'immobili' && !ritirata(a) && (!a._l || parseD(a._l) > now);
 const affRiga = a => eAffare(a, Date.now()) ? `<div class="affl"><b>−${a.affare.pct}%</b> · ${a.affare.da === 'oro' ? 'oro' : a.affare.da === 'perizia' ? 'perizia' : 'usato'} <span>≈ ${euro(a.affare.v)}</span> · parti da <span>${euro(a.affare.costo)}</span> tutto compreso${a.affare.km ? ' · ' + kmTxt(a.affare.km) : ''}</div>` : '';
 // il filtro Affari ordina dal migliore; togliendolo si torna alle scadenze
 function ordineAffari(){ if (st.quick.includes('affari')) { if (st.ordine === 'scadenza') st.ordine = 'affari'; } else if (st.ordine === 'affari') st.ordine = 'scadenza'; $('#ordine').value = st.ordine; }
@@ -990,7 +990,7 @@ function affareHtml(a){
       <div class="stop"><b>${r.tetto ? euro(r.tetto) : '—'}</b><span>fermati qui</span></div></div>
     ${barra(r)}
     <p class="aip">${r.pct > 0 ? `Alla base sei il <b>${r.pct}%</b> sotto il valore: margine ${euro(r.margine)}.` : 'Già alla base costa più di quanto vale.'}
-      ${r.da === 'usato' ? `Stima indicativa (±20%) da modello${r.anno ? ', anno ' + r.anno : ''}${r.km ? ', ' + kmTxt(r.km) : ''}: non vede danni e allestimento. Il costo comprende ${r.iva === false ? '' : 'IVA 22%, '}diritti d'asta al 10% e pratiche.` : ''}
+      ${r.da === 'usato' ? `Stima indicativa (±20%) da modello${r.anno ? ', anno ' + r.anno : ''}${r.km ? ', ' + kmTxt(r.km) : ''}: non vede danni e allestimento. Il costo comprende ${r.iva === false ? '' : 'IVA 22%, '}diritti d'asta al ${r.dir ? String(r.dir).replace('.', ',') + '% (letti nell\'annuncio)' : '10% (se il portale ne chiede altri, il costo cambia)'} e pratiche.` : ''}
       "Fermati qui" è l'offerta che ti lascia almeno il ${r.da === 'oro' ? 15 : 25}% di margine.</p>
     ${r.note && r.note.length ? `<ul class="affw">${r.note.map(n => `<li>⚠ ${esc(n)}</li>`).join('')}</ul>` : ''}
     ${r.cerca ? `<div class="actions"><a class="btn" href="https://www.google.com/search?q=${q}+site%3Aautoscout24.it+OR+site%3Asubito.it+OR+site%3Amoto.it" target="_blank" rel="noopener">Confronta gli annunci veri</a>

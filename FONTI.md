@@ -47,6 +47,7 @@ Per auto, moto e furgoni il monitor riconosce il modello, legge anno e chilometr
 - **Valore**: prezzo da nuovo × età × chilometri. È indicativo (±20%): non vede danni né allestimento. Il pulsante "Confronta gli annunci veri" nella scheda apre i prezzi chiesti oggi.
 - **Parti da**: offerta minima + IVA 22% (se il testo non dice che è esente) + diritti d'asta 10% con IVA + pratiche. I diritti si cambiano in `config.yaml`, voce `occasioni: diritti_pct`.
 - **Fermati a**: l'offerta più alta che ti lascia ancora il 25% sotto il valore.
+- **Letti nell'annuncio**: se il testo dice diritti d'asta o IVA ("diritti 6%", "IVA su aggiudicazione no") valgono quelli; danni, fermi amministrativi, leasing, motore fuso e quote sono riconosciuti.
 - **Controlli**: la targa smentisce l'anno dichiarato; avvisa se mancano chiavi, documenti o chilometri, o se le cancellazioni sono a carico tuo.
 
 Classifica: nella dashboard "Gli affari migliori adesso", nel bot `/affari` (anche `/affari moto`, `auto`, `furgoni`, `case`, `vicino`, o una parola).
