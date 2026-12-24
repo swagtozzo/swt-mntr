@@ -40,3 +40,13 @@ Da sapere prima di offrire:
 - si offre in sala oppure online con l'app KrusoK Aste. Online di norma si chiude alle 12:30 del giorno della vendita, prima dell'inizio in sala;
 - la percentuale sull'oro presume 18 kt quando il titolo non è scritto;
 - le offerte in corso e i prezzi finali si vedono solo nell'app: il monitor non li legge.
+
+## Come viene stimato un affare (dalla 3.3)
+Per auto, moto e furgoni il monitor riconosce il modello, legge anno e chilometri e stima quanto vale un usato simile.
+
+- **Valore**: prezzo da nuovo × età × chilometri. È indicativo (±20%): non vede danni né allestimento. Il pulsante "Confronta gli annunci veri" nella scheda apre i prezzi chiesti oggi.
+- **Parti da**: offerta minima + IVA 22% (se il testo non dice che è esente) + diritti d'asta 10% con IVA + pratiche. I diritti si cambiano in `config.yaml`, voce `occasioni: diritti_pct`.
+- **Fermati a**: l'offerta più alta che ti lascia ancora il 25% sotto il valore.
+- **Controlli**: la targa smentisce l'anno dichiarato; avvisa se mancano chiavi, documenti o chilometri, o se le cancellazioni sono a carico tuo.
+
+Classifica: nella dashboard "Gli affari migliori adesso", nel bot `/affari` (anche `/affari moto`, `auto`, `furgoni`, `case`, `vicino`, o una parola).

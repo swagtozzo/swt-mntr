@@ -234,7 +234,7 @@ for t, p, si in (("Peugeot 208 immatricolata 2022", 4500, True), ("Fiat Panda an
                  ("Audi A4 anno 2019 incidentata", 3000, False), ("Quota di 1/2 di Fiat 500 anno 2020", 1000, False), ("Fiat Punto anno 2006", 500, False),
                  ("Ford Transit anno 2020", None, False), ("Semirimorchio Cardi anno 2020", 3000, False)):
     ok(bool(M.auto_sottoprezzo(auto(t, p))) == si, f"{t} a {p}: {'sì' if si else 'no'}")
-a = auto("Dacia Sandero anno 2018", 1800)
+a = auto("Dacia Sandero anno 2018", 1300)
 M.valuta_occasione(a, {}, {"punti_min": 3}, g(0)[:10])
 ok(a["occasione"] and a["occasione"]["punti"] == 3, "basta da solo per l'avviso Occasione")
 
@@ -292,8 +292,8 @@ ok(dict(AVV).get("pvp-1") == "Nella tua lista: Orologi" and "Rolex" in per["pvp-
 ok("pvp-2" not in per and "pvp-3" not in per, "arredi generici e vendite di prova: fuori")
 ok(dict(AVV).get("pvp-4") == "Auto" and "pvp-5" not in per, "Volkswagen Up in \"Altro\": avvisata; cessioni d'azienda lontane: fuori")
 ok(d["fonti"]["PVP"]["ok"] and "VALORI/CREDITI" not in d["stato"]["pvp_tipi"] and "ALTRO" in d["stato"]["pvp_tipi"], "un tipo secondario giù non ferma il PVP e si ritenta")
-dig = [t for t in TG if "occasioni già aperte" in t]
-ok(len(dig) == 1 and "15 occasioni" in dig[0] and len(dig[0]) < 4000 and not any(i.startswith("pvp-10") for i, _ in AVV), "15 occasioni già aperte: un messaggio solo, non 15")
+dig = [t for t in TG if "affari aperti adesso" in t]
+ok(len(dig) == 1 and "15 affari" in dig[0] and len(dig[0]) < 4000 and not any(i.startswith("pvp-10") for i, _ in AVV), "15 occasioni già aperte: un messaggio solo, non 15")
 d, per = giro()
 ok(not AVV and not TG and 2 not in APERTE and "pvp-1" in per, "giro dopo: niente ripetuto, il lotto generico non si riapre")
 

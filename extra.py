@@ -596,9 +596,60 @@ def controlla_fonti(esito: dict, errori: dict, invia, soglia: int = 3):
                       "Le altre fonti continuano a funzionare. Se dura, scrivimi.")
 
 
+# ---------------------------------------------------------------- classifica degli affari
+
+TIPI_AFFARE = {"moto": ("m",), "scooter": ("m",), "auto": ("a",), "macchine": ("a",), "furgoni": ("v",), "furgone": ("v",), "autocarri": ("v",)}
+
+
+def classifica(aste: list, adesso: dt.datetime, cosa: str = "") -> list:
+    """Lotti aperti dal più conveniente. `cosa`: moto, auto, furgoni, case, oro, vicino, o una parola del titolo."""
+    ora, cosa = adesso.strftime("%Y-%m-%dT%H:%M"), (cosa or "").strip().lower()
+    out = []
+    for a in aste:
+        r = a.get("affare")
+        if not r or a.get("chiusa") or ritirata(a) or (limite(a) or "9999") <= ora or r["pct"] < 25 or r["margine"] < 300:
+            continue
+        casa = a.get("categoria") == "immobili"
+        if cosa in ("case", "casa", "immobili"):
+            if not casa:
+                continue
+        elif casa:
+            continue                       # le case hanno margini di un altro ordine: solo se le chiedi
+        elif cosa in TIPI_AFFARE:
+            if r.get("tipo") not in TIPI_AFFARE[cosa]:
+                continue
+        elif cosa in ("oro", "gioielli"):
+            if r["da"] != "oro":
+                continue
+        elif cosa in ("vicino", "vicini", "casa mia"):
+            if a.get("km") is None or a["km"] > 200:
+                continue
+        elif cosa and cosa not in " ".join(str(a.get(k) or "") for k in ("titolo", "descrizione", "citta", "regione")).lower():
+            continue
+        out.append(a)
+    return sorted(out, key=lambda a: -a["affare"]["score"])
+
+
+def riga_affare(a: dict, euro, titolo) -> str:
+    r, lim = a["affare"] if a.get("affare") else {}, limite(a)
+    dove = html.escape(a.get("citta") or a.get("provincia") or a.get("regione") or "")
+    if a.get("km") is not None:
+        dove += f" ({a['km']} km)"
+    quando = f"entro {lim[8:10]}/{lim[5:7]}" + (f" ore {lim[11:16]}" if len(lim) > 10 else "") if lim else "data nella scheda"
+    testa = f"• <a href=\"{html.escape(a['url'])}\">{html.escape(titolo(a.get('breve') or a['titolo'], 62))}</a>"
+    if not r:
+        return testa + f"\n   <b>{euro(a.get('offerta_minima') or a.get('prezzo_base'))}</b> · {dove} · {quando}"
+    cosa = {"usato": "usato ≈", "oro": "oro ≈", "perizia": "perizia"}[r["da"]]
+    dati = " · ".join(x for x in (str(r["anno"]) if r.get("anno") else "", f"{r['km']:,} km".replace(",", ".") if r.get("km") else "") if x)
+    return (testa + (f"\n   {dati}" if dati else "")
+            + f"\n   base <b>{euro(a.get('offerta_minima') or a.get('prezzo_base'))}</b> · {cosa} {euro(r['v'])} · <b>−{r['pct']}%</b> spese comprese"
+            + (f"\n   🛑 fermati a {euro(r['tetto'])}" if r.get("tetto") else "") + f" · {dove} · {quando}"
+            + ("\n   ⚠️ " + html.escape("; ".join(r["note"])) if r.get("note") else ""))
+
+
 # ---------------------------------------------------------------- riepilogo del mattino
 
-def riepilogo(aste: list, adesso: dt.datetime, euro) -> str:
+def riepilogo(aste: list, adesso: dt.datetime, euro, titolo=None, detti: list | None = None) -> str:
     ieri = (adesso - dt.timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M")
     entro48 = (adesso + dt.timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M")
     ora = adesso.strftime("%Y-%m-%dT%H:%M")
@@ -618,6 +669,13 @@ def riepilogo(aste: list, adesso: dt.datetime, euro) -> str:
         out += ["", "<b>Nella tua lista</b>"] + [riga(a) for a in lista[:8]]
     if occ:
         out += ["", "<b>Occasioni</b>"] + [riga(a) for a in occ[:6]]
+    # i migliori affari aperti che il riepilogo non ha ancora mostrato (gli stessi tutte le mattine non servono)
+    top = [a for a in classifica(aste, adesso) if a["id"] not in (detti or [])][:5] if titolo else []
+    if top:
+        out += ["", "<b>💰 Affari aperti</b> (tutti con /affari)"] + [riga_affare(a, euro, titolo) for a in top]
+        if detti is not None:
+            detti.extend(a["id"] for a in top)
+            del detti[:-400]
     if chiudono:
         out += ["", "<b>Chiudono entro 48 ore</b>"] + [riga(a) for a in sorted(chiudono, key=lambda a: limite(a))[:6]]
     return "\n".join(out)

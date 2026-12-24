@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 QUI = Path(__file__).resolve().parent
-PROVE = [("test_alias.py",), ("test_avvisi.py",), ("test_bot_utente.py", "--finto"), ("test_esiti.py",), ("test_monitor.py",), ("test_fonti.py",),
+PROVE = [("test_alias.py",), ("test_valore.py",), ("test_avvisi.py",), ("test_bot_utente.py", "--finto"), ("test_esiti.py",), ("test_monitor.py",), ("test_fonti.py",),
          ("test_bot.py",), ("test_utente.mjs", "--finto"), ("test_dashboard.mjs",), ("test_worker.mjs",)]
 amb = {k: v for k, v in os.environ.items() if k not in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "CHIAVE_DATI", "GH_TOKEN")}
 amb["PYTHONIOENCODING"] = "utf-8"

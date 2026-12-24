@@ -391,6 +391,7 @@ def bersaglio(msg: dict, arg: str, ut: "Utente"):
 CATEGORIE = ["auto_moto", "immobili", "macchinari", "orologi_gioielli", "collezionismo", "tech", "moda_lusso", "sport_outdoor", "nautica", "arte"]
 COMANDI = [
     ("dashboard", "Apri la dashboard (e la fisso in cima alla chat)"),
+    ("affari", "I migliori affari aperti adesso: /affari (o /affari moto, auto, furgoni, case, vicino, tiguan)"),
     ("seguite", "Le aste che segui"),
     ("esiti", "Esito delle aste seguite già chiuse: aggiudicata, quando e a quanto, o deserta"),
     ("esito", "Controlla adesso l'esito: rispondi a un avviso con /esito (o /esito 2, /esito 4600001)"),
@@ -774,6 +775,20 @@ def esegui(cmd, arg, imp: Impostazioni, flag: dict, ut: "Utente" = None, msg: di
         occ = imp.get("occasioni") or {}
         righe.append(f"Occasione da {occ.get('punti_min', 2)} segnali · casa: {', '.join(occ.get('regioni_casa') or []) or '—'}")
         return "\n".join(righe)
+
+    if cmd in ("affari", "affare"):
+        try:
+            d = dati_dashboard()
+        except Exception:  # noqa: BLE001
+            return "Dati della dashboard non raggiungibili in questo momento."
+        trov = extra.classifica(d.get("aste", []), ora_italia(), arg)
+        if not trov:
+            return ("Nessun affare aperto" + (f" per «{e(arg)}»" if arg else "") + " in questo momento.\n"
+                    "Prova /affari moto, /affari auto, /affari furgoni, /affari case, /affari vicino.")
+        n = 10
+        return (f"💰 <b>{len(trov)} affari aperti</b>" + (f" · {e(arg)}" if arg else "") + (f" (i primi {n})" if len(trov) > n else "") + "\n\n"
+                + "\n".join(extra.riga_affare(a, euro, lambda t, k: t if len(t) <= k else t[:k].rsplit(" ", 1)[0] + "…") for a in trov[:n])
+                + "\n\n<i>Il valore è una stima (±20%) su modello, anno e km: non vede danni e allestimento. La base sale con i rilanci.</i>")
 
     if cmd == "cerca":
         if not arg:

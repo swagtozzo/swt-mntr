@@ -34,6 +34,7 @@ import esiti
 import extra
 import fonti
 import utente as U
+import valore
 from cifra import cifra, decifra, e_cifrato
 
 ROOT = Path(__file__).resolve().parent
@@ -41,7 +42,7 @@ CONFIG_FILE = ROOT / "config.yaml"
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 TZ = extra.TZ   # Europe/Rome, ora legale compresa
-VERSIONE = "3.2"
+VERSIONE = "3.3"
 
 CATEGORIE_LABEL = {
     "auto_moto": "Auto e moto",
@@ -1087,6 +1088,9 @@ def auto_sottoprezzo(a, soglie=SOGLIE_AUTO) -> str | None:
     anno = anno_bene(testo)
     if not anno or not paghi or paghi < 50 or RX_AUTO_NO.search(testo):
         return None
+    targa = valore.anno_targa(testo)
+    if targa and anno > targa + 1:
+        return None                    # anno scritto male: lo smentisce la targa
     limite = next((p for y, p in soglie if anno >= int(y)), 0)
     return f"mezzo del {anno} a {euro(paghi)}: prezzo basso per l'anno" if paghi <= limite else None
 
@@ -1126,7 +1130,15 @@ def valuta_occasione(a, storico: dict, occ_cfg: dict, oggi_iso: str):
             sconto_forte = sconto >= int(occ_cfg.get("sconto_stima_forte", 60))
     else:
         a.pop("sconto_stima", None)
-    auto = auto_sottoprezzo(a, [tuple(x) for x in occ_cfg.get("auto_prezzi") or SOGLIE_AUTO]) if occ_cfg.get("auto_sottoprezzo", True) else None
+    testo = testo_di(a)
+    a["affare"] = valore.affare(a, testo, anno_bene(testo) if a.get("categoria") == "auto_moto" else None, dt.date.fromisoformat(oggi_iso),
+                                float(occ_cfg.get("diritti_pct", 10)))
+    if a["affare"] and a["affare"]["da"] == "usato":
+        # modello riconosciuto: decide la stima (valore, spese, chilometri), non la soglia grezza
+        r = a["affare"]
+        auto = f"vale circa {euro(r['v'])}: spese e IVA comprese parti da {euro(r['costo'])} (−{r['pct']}%)" if valore.buono(r) else None
+    else:
+        auto = auto_sottoprezzo(a, [tuple(x) for x in occ_cfg.get("auto_prezzi") or SOGLIE_AUTO]) if occ_cfg.get("auto_sottoprezzo", True) else None
     if auto:
         motivi.append(auto)
     raggio = occ_cfg.get("raggio_casa_km")
@@ -1298,6 +1310,12 @@ def aggiorna_perche(a):
     testo = testo_di(a)
     anno = anno_bene(testo) if a.get("categoria") in ("auto_moto", "nautica") else None
     a["perche"] = extra.perche_interessa(a, anno) or None
+    breve = titolo_breve(a["titolo"])
+    if a.get("categoria") == "auto_moto" and (a.get("affare") or {}).get("da") == "usato":
+        breve = re.sub(r"\b[A-ZÀ-Ú]{4,}\b", lambda m: m.group(0) if m.group(0) in SIGLE_MAIUSCOLE else m.group(0).capitalize(), valore.nome_mezzo(a["titolo"])) or breve
+    a["breve"] = breve if breve != a["titolo"] else None
+    if a.get("affare") and a["affare"]["da"] == "usato":
+        a["affare"]["cerca"] = valore.cerca_usato(a)
 
 
 def tra_quanto(sc):
@@ -1387,6 +1405,11 @@ def messaggio(a, regola):
         prezzo += f" · −{a['ribasso_pct']}%"
     if a.get("stima") and a["stima"] != a.get("prezzo_base"):
         prezzo += f" · stima {euro(a['stima'])}"
+    af = a.get("affare") or {}
+    conto = None
+    if af and af["da"] == "usato":
+        conto = f"📊 usato ≈ {euro(af['v'])} · parti da {euro(af['costo'])} tutto compreso" + (f"\n🛑 fermati a <b>{euro(af['tetto'])}</b>" if af["tetto"] > 0 else "")
+    avvisi = "⚠️ " + e("; ".join(af["note"])) if af.get("note") else None
     lim = extra.limite(a)
     quando = quando_it(lim).replace(" ore ", ", ")
     tq = tra_quanto(lim)
@@ -1394,19 +1417,20 @@ def messaggio(a, regola):
         quando = "offerte entro " + quando
     righe = [
         f"{icona} <i>{e(regola)}</i>",
-        f"<b>{e(titolo_breve(a['titolo']))}</b>",
+        f"<b>{e(a.get('breve') or titolo_breve(a['titolo']))}</b>",
         (f"💡 {e(' · '.join(a['perche']))}" if a.get("perche") else None),
         "",
         prezzo,
         (f"🪙 oro/argento ≈ {euro(a['stima_oro']['valore'])}"
          + (f" · la base è il {round(100 * a['prezzo_base'] / a['stima_oro']['valore'])}%" if a.get("prezzo_base") and a["stima_oro"]["valore"] else ""))
         if a.get("stima_oro") else None,
+        conto, avvisi,
         f"📍 {e(luogo)}" if luogo else None,
         f"⏰ {e(quando)}" + (f" · {tq}" if tq else ""),
         f"🔨 vendita {e(quando_it(a['scadenza']).replace(' ore ', ', '))}" if lim and lim == a.get("termine") else None,
     ]
     if a.get("occasione"):
-        motivi = [motivo_breve(m) for m in a["occasione"]["motivi"] if not m.startswith(("contiene", "a ", "vicino"))]
+        motivi = [motivo_breve(m) for m in a["occasione"]["motivi"] if not m.startswith(("contiene", "a ", "vicino", "vale circa"))]
         if motivi:
             righe += ["", "⚡ " + e(" · ".join(motivi[:2]))]
     return "\n".join(r for r in righe if r is not None)
@@ -1602,9 +1626,9 @@ def pegni_in_chiusura(stato, tenute, seguite, prezzo_oro, adesso, cfg, registro)
     if not buoni:
         return 0
     righe = [f"⏳ <b>Pegni Affide in chiusura sotto il valore dell'oro</b> (oro {prezzo_oro:.0f} €/g)"]
-    for rapporto, prezzo, valore, a in buoni:
+    for rapporto, prezzo, val, a in buoni:
         righe.append(f"\n• <a href=\"{html.escape(a['url'])}\">{html.escape(titolo_breve(a['titolo'], 60))}</a>\n"
-                     f"   {euro(prezzo)} adesso · oro ≈ {euro(valore)} ({round(rapporto * 100)}%) · {a['oro_fino']:g} g fini · chiude {a['scadenza'][11:16]}")
+                     f"   {euro(prezzo)} adesso · oro ≈ {euro(val)} ({round(rapporto * 100)}%) · {a['oro_fino']:g} g fini · chiude {a['scadenza'][11:16]}")
     righe.append("\nPrezzi ancora in salita e diritti d'asta esclusi: decidi prima il tuo massimo.")
     if telegram_invia("\n".join(righe)):
         for x in buoni:
@@ -1659,21 +1683,13 @@ def elenchi_pegni(stato, tenute, prezzo_oro, adesso, registro) -> int:
     return n
 
 
-def occasioni_gia_aperte(aste, adesso, massimo: int = 20) -> bool:
-    ora = adesso.strftime("%Y-%m-%dT%H:%M")
-    aperte = [a for a in aste if (extra.limite(a) or "9999") > ora and not extra.ritirata(a)]
-    if not aperte:
-        return True
-    righe = [f"⚡ <b>{len(aperte)} occasioni già aperte che prima non riconoscevo</b>",
-             "Le migliori (le altre in dashboard, ordina per «Occasioni prima»):"]
-    for a in aperte[:massimo]:
-        dove = a.get("citta") or a.get("regione") or ""
-        km = f" · {a['km']} km" if a.get("km") is not None else ""
-        lim = extra.limite(a)
-        righe.append(f"• <a href=\"{html.escape(a['url'])}\">{html.escape(titolo_breve(a['titolo'], 60))}</a>\n"
-                     f"   <b>{euro(a.get('offerta_minima') or a.get('prezzo_base'))}</b> · {html.escape(dove)}{km}"
-                     + (f" · entro {lim[8:10]}/{lim[5:7]}" if lim else ""))
-    # Telegram accetta 4096 caratteri: si tolgono le ultime righe, mai un pezzo di riga
+def affari_aperti(affari, massimo: int = 12) -> bool:
+    """La classifica di partenza, una volta sola: gli affari aperti con valore stimato, costo vero e tetto."""
+    righe = [f"💰 <b>{len(affari)} affari aperti adesso</b>",
+             f"Da oggi stimo quanto vale ogni mezzo e dove fermarti. I {min(massimo, len(affari))} migliori "
+             "(valori indicativi, ±20%); con /affari hai sempre la classifica aggiornata.", ""]
+    righe += [extra.riga_affare(a, euro, titolo_breve) for a in affari[:massimo]]
+    # Telegram accetta 4096 caratteri: si tolgono le ultime voci intere, mai un pezzo di riga
     while len("\n".join(righe)) > 3900:
         righe.pop()
     return bool(telegram_invia("\n".join(righe)))
@@ -1697,11 +1713,15 @@ def manda_avvisi(cfg, stato, tenute, nuovi, tardive, regole, registro, modalita,
         freschi = [a for a in freschi if a.get("lista")]       # il resto arriva nel riepilogo del mattino
         tardive = []
     tardive = sorted(tardive, key=lambda a: (-a["occasione"]["punti"], -(a.get("sconto_stima") or 0), a.get("km") or 9999))
-    if stato.get("occ_viste") is None and len(tardive) > int(cfg.get("occasioni_tardive_per_giro", 10)):
-        # primo giro con un segnale nuovo: le occasioni già in dashboard in UN messaggio, non in decine
-        if occasioni_gia_aperte(tardive, adesso):
-            viste = set(viste) | {a["id"] for a in tardive}
-        tardive = []
+    affari = extra.classifica(tenute, adesso) if stato.get("occ_v") != 2 else []
+    if len(affari) > int(cfg.get("occasioni_tardive_per_giro", 10)):
+        # primo giro in cui il monitor stima i valori: tutti gli affari aperti in UN messaggio, non in decine
+        if affari_aperti(affari):
+            viste = set(viste) | {a["id"] for a in affari}
+            stato["occ_v"] = 2
+        tardive = [a for a in tardive if a["id"] not in {x["id"] for x in affari}]
+    else:
+        stato["occ_v"] = 2
     tardive = tardive[:int(cfg.get("occasioni_tardive_per_giro", 10))]
     # da qui in poi queste sono "viste"; le altre restano per i giri successivi
     con_occ = {a["id"] for a in tenute if a.get("occasione")}
@@ -2090,7 +2110,7 @@ def main():
     viste = stato.get("occ_viste")
     if viste is None:
         viste = [a["id"] for a in tenute if a.get("occasione") and not a.get("_stima_nuova")
-                 and not any("prezzo basso per l'anno" in m for m in a["occasione"]["motivi"])]
+                 and not any("prezzo basso per l'anno" in m or m.startswith("vale circa") for m in a["occasione"]["motivi"])]
     viste, id_nuovi = set(viste), {a["id"] for a in nuovi}
     tardive = [a for a in tenute if a.get("occasione") and a["id"] not in viste and a["id"] not in id_nuovi]
     for a in tenute + chiuse_recenti:
@@ -2178,7 +2198,7 @@ def main():
         ora_riep = cfg.get("riepilogo_ora", 8)
         if ora_riep is not None and int(ora_riep) <= adesso_dt.hour < int(ora_riep) + 6 \
                 and stato.get("ultimo_riepilogo") != oggi_d.isoformat():
-            if telegram_invia(extra.riepilogo(tenute, adesso_dt, euro)):
+            if telegram_invia(extra.riepilogo(tenute, adesso_dt, euro, titolo_breve, stato.setdefault("affari_detti", []))):
                 stato["ultimo_riepilogo"] = oggi_d.isoformat()
         try:
             elenchi_pegni(stato, tenute, prezzi_met.get("oro") or 0, adesso_dt, registro)

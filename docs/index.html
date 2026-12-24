@@ -183,6 +183,33 @@ aside{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;paddi
 
 /* ---------- schede (griglia) ---------- */
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+/* affari migliori */
+.toph{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:4px 0 10px}
+.toph h2{margin:0;font-size:19px;font-weight:700;font-variation-settings:"wdth" 92}
+.tops{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(248px,1fr);gap:12px;overflow-x:auto;scroll-snap-type:x proximity;padding:2px 2px 12px;margin-bottom:18px}
+.deal{scroll-snap-align:start;background:var(--surface);border-radius:var(--r);box-shadow:var(--shadow);overflow:hidden;cursor:pointer;display:flex;flex-direction:column}
+.deal:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.tpic{aspect-ratio:16/9;background:var(--sunk);position:relative;display:grid;place-items:center;overflow:hidden}
+.tpic>svg{width:44px;height:44px;opacity:.45}.tpic.has>svg{display:none}
+.tpic img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.tpic .sc{position:absolute;left:10px;top:10px;background:#176B45;color:#fff;padding:3px 9px;border-radius:99px;font-size:15px;font-weight:700}
+.tpic .cd{position:absolute;right:10px;top:10px;padding:3px 9px;border-radius:99px;font-size:12.5px;font-weight:600}
+.tbody{padding:11px 13px 13px;display:flex;flex-direction:column;gap:7px;flex:1}
+.tbody h3{margin:0;font-size:14.5px;line-height:1.3;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:2.6em}
+.tm{margin:0;font-size:12.5px;color:var(--ink2)}
+.bar{height:7px;border-radius:99px;background:var(--sunk);overflow:hidden}.bar i{display:block;height:100%;border-radius:99px;background:#2B8A5C}
+.tn{display:flex;justify-content:space-between;gap:10px;font-size:11.5px;color:var(--ink2)}
+.tn b{display:block;font-size:17px;color:var(--ink);font-weight:700}.tn .tv{text-align:right}
+.tw{margin:0;font-size:12px;color:var(--amber)}
+.affl{font-size:13px;color:var(--ink2);margin-top:3px}.affl span{white-space:nowrap}.affl b{color:var(--green);font-weight:700}
+.toph .btn{white-space:nowrap}
+.aff .bar{margin:12px 0 10px;height:9px}
+.affn{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.affn div{background:var(--sunk);border-radius:var(--r);padding:10px 11px}
+.affn b{display:block;font-size:19px;font-weight:700}.affn span{font-size:12px;color:var(--ink2);line-height:1.25;display:block}
+.affn .stop{background:var(--ink);color:var(--paper)}.affn .stop span{color:inherit;opacity:.8}
+.affw{margin:8px 0;padding:0;list-style:none;font-size:13.5px;color:var(--amber)}
+@media (max-width:640px){.tops{grid-auto-columns:78%}.affn b{font-size:16.5px}.affn div{padding:9px}}
 .card{background:var(--surface);border-radius:var(--r);box-shadow:var(--shadow);border:1px solid transparent;overflow:hidden;display:flex;flex-direction:column;cursor:pointer;position:relative;text-align:left;padding:0;width:100%}
 .card:hover{border-color:var(--line)}
 .card.fav{border-color:var(--tag)}
@@ -415,7 +442,7 @@ textarea{width:100%;min-height:92px;border-radius:var(--r);border:1px solid var(
     <div id="alerts"></div>
     <div class="resbar">
       <button class="pill filtersbtn" id="openSheet"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M7 12h10M10 18h4"/></svg>Filtri</button>
-      <span class="quick"><button class="pill p-tag" data-q="lista" aria-pressed="false"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg><b id="cLista">0</b> nella tua lista</button><button class="pill p-occ" data-q="occasioni" aria-pressed="false"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg><b id="cOcc">0</b> occasioni</button><button class="pill p-green" data-q="nuove" aria-pressed="false"><b id="cNew">0</b> nuove 24h</button>
+      <span class="quick"><button class="pill p-gold" data-q="affari" aria-pressed="false">💰 <b id="cAff">0</b> affari</button><button class="pill p-tag" data-q="lista" aria-pressed="false"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg><b id="cLista">0</b> nella tua lista</button><button class="pill p-occ" data-q="occasioni" aria-pressed="false"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg><b id="cOcc">0</b> occasioni</button><button class="pill p-green" data-q="nuove" aria-pressed="false"><b id="cNew">0</b> nuove 24h</button>
       <button class="pill p-red" data-q="urgenti" aria-pressed="false"><b id="cUrg">0</b> chiudono entro 48h</button>
       <button class="pill p-tag" data-q="parole" aria-pressed="false"><b id="cKw">0</b> con le tue parole</button>
       <button class="pill" data-q="preferiti" aria-pressed="false">★ <b id="cFav">0</b> seguite</button>
@@ -424,6 +451,7 @@ textarea{width:100%;min-height:92px;border-radius:var(--r);border:1px solid var(
       <span class="count" id="count"></span>
       <select class="sortsel" id="ordine" aria-label="Ordina">
         <option value="scadenza">Chiudono prima</option>
+        <option value="affari">Affari migliori</option>
         <option value="occasioni">Occasioni prima</option>
         <option value="vicine">Più vicine a casa</option>
         <option value="nuove">Arrivate da poco</option>
@@ -436,6 +464,7 @@ textarea{width:100%;min-height:92px;border-radius:var(--r);border:1px solid var(
       </div>
     </div>
     <div class="chipsActive" id="active"></div>
+    <section id="top" aria-label="Affari migliori" hidden></section>
     <div id="results"></div>
     <button class="more" id="more" hidden>Mostra altre</button>
   </main>
@@ -756,7 +785,7 @@ function prepara(){
   applicaAlias();
   CHIUSE = (DATA.aste || []).filter(a => a.chiusa);
   ASTE = (DATA.aste || []).filter(a => { if (a.chiusa) return false; const d = parseD(limite(a)); return !d || d.getTime() > ieri || seguitaD(a.id); });
-  tutte().forEach(a => { if (!a.prezzo_base) a.prezzo_base = null; if (!a.offerta_minima) a.offerta_minima = null; if (!a.rialzo_minimo) a.rialzo_minimo = null; a._t = (a.titolo + ' ' + (a.descrizione||'') + ' ' + (a.beni||'') + ' ' + place(a) + ' ' + (a.tribunale||'') + ' ' + (a.categoria_portale||'')).toLowerCase(); a._l = limite(a); a._d = a._l ? dayKey(parseD(a._l)) : ''; });
+  tutte().forEach(a => { if (!a.prezzo_base) a.prezzo_base = null; if (!a.offerta_minima) a.offerta_minima = null; if (!a.rialzo_minimo) a.rialzo_minimo = null; a._t = (a.titolo + ' ' + (a.descrizione||'') + ' ' + (a.beni||'') + ' ' + place(a) + ' ' + (a.tribunale||'') + ' ' + (a.categoria_portale||'')).toLowerCase(); a._s = a.affare ? a.affare.score : -999; a._l = limite(a); a._d = a._l ? dayKey(parseD(a._l)) : ''; });
   renderHealth(); buildSide(); syncControls(); render();
   if (TOKEN) scaricaUtente(); else syncStato('', 'Solo questo dispositivo');
 }
@@ -821,6 +850,7 @@ function filtered(skipDay){
     if (Q.has('parole') && !(a.parole && a.parole.length)) return false;
     if (Q.has('preferiti') && !seguitaD(a.id)) return false;
     if (Q.has('occasioni') && !a.occasione) return false;
+    if (Q.has('affari') && !eAffare(a, now)) return false;
     if (Q.has('lista') && !(a.lista && a.lista.length)) return false;
     if (st.lista.length && !(a.lista || []).some(n => st.lista.includes(n))) return false;
     const sa = stati[a.id];
@@ -838,6 +868,7 @@ function sortList(list){
   return list.sort((a,b) =>
     s === 'nuove' ? (b.visto_il||'').localeCompare(a.visto_il||'') || (b.pubblicata||'').localeCompare(a.pubblicata||'') :
     s === 'vicine' ? (a.km ?? 1e9) - (b.km ?? 1e9) :
+    s === 'affari' ? (b._s - a._s) || (a._l || '9999').localeCompare(b._l || '9999') :
     s === 'occasioni' ? ((b.occasione ? b.occasione.punti : 0) - (a.occasione ? a.occasione.punti : 0)) || (a._l || '9999').localeCompare(b._l || '9999') :
     s === 'prezzo' ? (a.prezzo_base ?? 1e12) - (b.prezzo_base ?? 1e12) :
     s === 'prezzo_desc' ? (b.prezzo_base ?? -1) - (a.prezzo_base ?? -1) :
@@ -903,8 +934,8 @@ function ticket(a){
   const c = conto(a), fav = !!favs[a.id], pl = place(a) || a.tribunale || '';
   return `<article class="ticket${fav?' fav':''}" data-id="${esc(a.id)}" tabindex="0">
     <div class="stub ${c.cls}"><span class="big">${c.big}</span><span class="unit">${c.unit}</span><span class="when">${quando(a)}</span></div>
-    <div class="body">${metaHtml(a)}<h3 class="ttl">${esc(a.titolo)}</h3>
-      ${pl || a.km != null ? `<div class="place">${PIN}<span>${a.km != null ? `<b class="km">${a.km} km</b> · ` : ''}${esc(pl)}</span></div>` : ''}
+    <div class="body">${metaHtml(a)}<h3 class="ttl">${esc(a.breve || a.titolo)}</h3>
+      ${pl || a.km != null ? `<div class="place">${PIN}<span>${a.km != null ? `<b class="km">${a.km} km</b> · ` : ''}${esc(pl)}</span></div>` : ''}${affRiga(a)}
       ${notes[a.id] ? `<div class="notep">${esc(notes[a.id])}</div>` : ''}</div>
     <div class="price">${priceHtml(a)}</div>
     <button class="star" data-fav="${esc(a.id)}" aria-pressed="${fav}" aria-label="Segui quest'asta">${STAR}</button>
@@ -915,10 +946,55 @@ function card(a){
   return `<article class="card${fav?' fav':''}" data-id="${esc(a.id)}" tabindex="0">
     <div class="pic${a.immagine ? ' has' : ''}" style="color:${CAT_COL[a.categoria]}">${svg(a.categoria)}${a.immagine ? `<img loading="lazy" decoding="async" referrerpolicy="no-referrer" src="${esc(a.immagine)}" alt="" onerror="this.parentNode.classList.remove('has');this.remove()">` : ''}
       <span class="cd ${c.cls}">${c.big} ${c.unit}</span></div>
-    <div class="body">${metaHtml(a)}<h3 class="ttl">${esc(a.titolo)}</h3>${pl || a.km != null ? `<div class="place">${PIN}<span>${a.km != null ? `<b class="km">${a.km} km</b> · ` : ''}${esc(pl)}</span></div>` : ''}</div>
+    <div class="body">${metaHtml(a)}<h3 class="ttl">${esc(a.breve || a.titolo)}</h3>${pl || a.km != null ? `<div class="place">${PIN}<span>${a.km != null ? `<b class="km">${a.km} km</b> · ` : ''}${esc(pl)}</span></div>` : ''}${affRiga(a)}</div>
     <div class="foot"><div class="price" style="padding:0;align-items:flex-start;text-align:left;min-width:0">${priceHtml(a)}</div><span class="place" style="font-size:12px">${quando(a)}</span></div>
     <button class="star" data-fav="${esc(a.id)}" aria-pressed="${fav}" aria-label="Segui quest'asta">${STAR}</button>
   </article>`;
+}
+
+/* ---------- affari: valore stimato, costo tutto compreso, tetto ---------- */
+const DA = {usato:'usato simile', oro:'valore dell\'oro', perizia:'perizia'};
+const kmTxt = n => n == null ? '' : n.toLocaleString('it-IT', {useGrouping:'always'}) + ' km';
+const eAffare = (a, now) => !!a.affare && a.affare.pct >= 25 && a.affare.margine >= 300 && a.categoria !== 'immobili' && !ritirata(a) && (!a._l || parseD(a._l) > now);
+const affRiga = a => eAffare(a, Date.now()) ? `<div class="affl"><b>−${a.affare.pct}%</b> · ${a.affare.da === 'oro' ? 'oro' : a.affare.da === 'perizia' ? 'perizia' : 'usato'} <span>≈ ${euro(a.affare.v)}</span> · parti da <span>${euro(a.affare.costo)}</span> tutto compreso${a.affare.km ? ' · ' + kmTxt(a.affare.km) : ''}</div>` : '';
+// il filtro Affari ordina dal migliore; togliendolo si torna alle scadenze
+function ordineAffari(){ if (st.quick.includes('affari')) { if (st.ordine === 'scadenza') st.ordine = 'affari'; } else if (st.ordine === 'affari') st.ordine = 'scadenza'; $('#ordine').value = st.ordine; }
+function barra(r){
+  const p = Math.max(4, Math.min(100, Math.round(100 * r.costo / r.v)));
+  return `<div class="bar" role="img" aria-label="Parti da ${euro(r.costo)} su un valore di ${euro(r.v)}"><i style="width:${p}%"></i></div>`;
+}
+function topCard(a){
+  const r = a.affare, c = conto(a);
+  return `<article class="deal" data-id="${esc(a.id)}" tabindex="0">
+    <div class="tpic${a.immagine ? ' has' : ''}" style="color:${CAT_COL[a.categoria]}">${svg(a.categoria)}${a.immagine ? `<img loading="lazy" decoding="async" referrerpolicy="no-referrer" src="${esc(a.immagine)}" alt="" onerror="this.parentNode.classList.remove('has');this.remove()">` : ''}
+      <b class="sc">−${r.pct}%</b><span class="cd ${c.cls}">${c.big} ${c.unit}</span></div>
+    <div class="tbody"><h3>${esc(a.breve || a.titolo)}</h3>
+      <p class="tm">${[r.anno, kmTxt(r.km), place(a) ? esc((a.citta || a.provincia || a.regione) + (a.km != null ? ` · ${a.km} km da casa` : '')) : ''].filter(Boolean).join(' · ')}</p>
+      ${barra(r)}
+      <div class="tn"><span><b>${euro(r.costo)}</b>parti da, tutto compreso</span><span class="tv"><b>${euro(r.v)}</b>${DA[r.da]}</span></div>
+      ${r.note && r.note.length ? `<p class="tw">⚠ ${esc(r.note[0])}</p>` : ''}</div></article>`;
+}
+function renderTop(){
+  const box = $('#top'), now = Date.now();
+  const pulita = !st.q && !st.day && !st.quick.length && !st.stati.length && !st.lista.length && !st.srcs.length && !st.pmin && !st.pmax && st.ordine !== 'affari';
+  const t = pulita ? filtered(true).filter(a => eAffare(a, now)).sort((a, b) => b._s - a._s) : [];
+  box.hidden = !t.length;
+  box.innerHTML = t.length ? `<div class="toph"><h2>Gli affari migliori adesso</h2><button class="btn" id="tuttiAffari">Vedi tutti i ${t.length}</button></div><div class="tops">${t.slice(0, 10).map(topCard).join('')}</div>` : '';
+}
+function affareHtml(a){
+  const r = a.affare; if (!r) return '';
+  const q = encodeURIComponent(r.cerca || '');
+  return `<div class="psec aff${r.pct >= 25 ? ' ok' : ''}"><h3 class="aih">Quanto vale e dove fermarti</h3>
+    <div class="affn"><div><b>${euro(r.v)}</b><span>${r.da === 'usato' ? 'vale circa (usato simile)' : r.da === 'oro' ? 'valore dell\'oro' : 'valore di perizia'}</span></div>
+      <div><b>${euro(r.costo)}</b><span>costo di partenza${r.iva === false ? ', senza IVA' : ''}</span></div>
+      <div class="stop"><b>${r.tetto ? euro(r.tetto) : '—'}</b><span>fermati qui</span></div></div>
+    ${barra(r)}
+    <p class="aip">${r.pct > 0 ? `Alla base sei il <b>${r.pct}%</b> sotto il valore: margine ${euro(r.margine)}.` : 'Già alla base costa più di quanto vale.'}
+      ${r.da === 'usato' ? `Stima indicativa (±20%) da modello${r.anno ? ', anno ' + r.anno : ''}${r.km ? ', ' + kmTxt(r.km) : ''}: non vede danni e allestimento. Il costo comprende ${r.iva === false ? '' : 'IVA 22%, '}diritti d'asta al 10% e pratiche.` : ''}
+      "Fermati qui" è l'offerta che ti lascia almeno il ${r.da === 'oro' ? 15 : 25}% di margine.</p>
+    ${r.note && r.note.length ? `<ul class="affw">${r.note.map(n => `<li>⚠ ${esc(n)}</li>`).join('')}</ul>` : ''}
+    ${r.cerca ? `<div class="actions"><a class="btn" href="https://www.google.com/search?q=${q}+site%3Aautoscout24.it+OR+site%3Asubito.it+OR+site%3Amoto.it" target="_blank" rel="noopener">Confronta gli annunci veri</a>
+      ${r.tetto ? '<button class="btn" id="usaTetto">Salva come offerta massima</button>' : ''}</div>` : ''}</div>`;
 }
 
 function renderActive(){
@@ -952,7 +1028,8 @@ function render(){
   $('#cFav').textContent = ASTE.filter(a => seguitaD(a.id)).length;
   $('#cChi').textContent = CHIUSE.length; $('#pChi').hidden = !CHIUSE.length && !inChiuse;
   $('#count').innerHTML = `<b>${list.length.toLocaleString('it-IT')}</b> aste`;
-  renderActive();
+  renderActive(); renderTop();
+  $('#cAff').textContent = ASTE.filter(a => eAffare(a, now)).length.toLocaleString('it-IT');
   const slice = list.slice(0, shown);
   if (!list.length) {
     $('#results').innerHTML = inChiuse
@@ -1008,6 +1085,7 @@ function openPanel(id){
       ${a.immagine ? `<img class="pimg" referrerpolicy="no-referrer" src="${esc(a.immagine)}" alt="" onerror="this.remove()">` : ''}
       ${esitoHtml(a)}
       ${a.occasione ? `<div class="psec occbox"><h3>${BOLT}Perché è un'occasione</h3><ul>${a.occasione.motivi.map(m => `<li>${esc(m)}</li>`).join('')}</ul></div>` : ''}
+      ${affareHtml(a)}
       <div class="psec">${metaHtml(a)}<h2 style="margin-top:8px">${esc(a.titolo)}</h2>${a.descrizione && a.descrizione !== a.titolo ? `<p>${esc(a.descrizione)}</p>` : ''}${a.beni ? `<p><b>Che cosa contiene:</b> ${esc(a.beni)}</p>` : ''}</div>
       <div class="psec"><dl class="facts">${facts.map(([k,v,h]) => `<div class="${h?'hero':''}"><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></div>
       <div class="psec ai">
@@ -1058,6 +1136,7 @@ function openPanel(id){
     </div>`;
   $('#panel').classList.add('on'); $('#scrim').classList.add('on');
   calcola(); mostraArchivio(a);
+  if ($('#usaTetto')) $('#usaTetto').onclick = () => { const i = $('#poff'); i.value = a.affare.tetto; i.dispatchEvent(new Event('input', {bubbles:true})); i.dispatchEvent(new Event('change', {bubbles:true})); toast('Offerta massima salvata: ' + euro(a.affare.tetto)); };
   $('#pclose').focus();
 }
 // solo se il link porta all'inserzione: un link alla home del gestore fa solo perdere tempo
@@ -1153,6 +1232,7 @@ function aiPrompt(a){
   if (a.ribasso_pct) r.push("Ribasso attuale: " + a.ribasso_pct + "%");
   if (a.termine) r.push("Termine per le offerte: " + whenText(a.termine));
   if (a.scadenza) r.push((a.termine ? "Vendita: " : "Chiusura: ") + whenText(a.scadenza));
+  if (a.affare && a.affare.da === 'usato') r.push("Stima del monitor (indicativa): usato circa " + euro(a.affare.v) + (a.affare.km ? ", " + a.affare.km + " km" : "") + (a.affare.anno ? ", anno " + a.affare.anno : "") + ". Verificala.");
   if (a.stima) r.push("Valore di stima del perito: " + euro(a.stima));
   if (place(a)) r.push("Luogo: " + place(a));
   if (a.tribunale) r.push("Procedura: " + a.tribunale + (a.procedura ? " n. " + a.procedura : ""));
@@ -1207,7 +1287,7 @@ function syncLista(){ document.querySelectorAll('[data-lista]').forEach(b => b.s
 $('#lista').addEventListener('click', e => { const b = e.target.closest('[data-lista]'); if (!b) return; st.lista = tog(st.lista, b.dataset.lista); syncLista(); save(); });
 $('#stati').addEventListener('click', e => { const b = e.target.closest('[data-stato]'); if (!b) return; st.stati = tog(st.stati, b.dataset.stato); b.setAttribute('aria-pressed', st.stati.includes(b.dataset.stato)); save(); });
 $('#srcs').addEventListener('click', e => { const b = e.target.closest('[data-src]'); if (!b) return; st.srcs = tog(st.srcs, b.dataset.src); b.setAttribute('aria-pressed', st.srcs.includes(b.dataset.src)); save(); });
-document.querySelectorAll('[data-q]').forEach(b => b.addEventListener('click', () => { st.quick = tog(st.quick, b.dataset.q); b.setAttribute('aria-pressed', st.quick.includes(b.dataset.q)); save(); }));
+document.querySelectorAll('[data-q]').forEach(b => b.addEventListener('click', () => { st.quick = tog(st.quick, b.dataset.q); if (b.dataset.q === 'affari') ordineAffari(); b.setAttribute('aria-pressed', st.quick.includes(b.dataset.q)); save(); }));
 document.querySelectorAll('[data-v]').forEach(b => b.addEventListener('click', () => { st.vista = b.dataset.v; syncControls(); save(); }));
 function railNav(){ const r = $('#rail'); $('#railL').hidden = r.scrollLeft < 10; $('#railR').hidden = r.scrollLeft + r.clientWidth >= r.scrollWidth - 10; }
 $('#rail').addEventListener('scroll', railNav, {passive:true});
@@ -1231,6 +1311,11 @@ $('#results').addEventListener('click', e => {
   if (f) { e.stopPropagation(); const on = toggleFav(f.dataset.fav); f.setAttribute('aria-pressed', on); f.closest('[data-id]').classList.toggle('fav', on); toast(on ? 'Asta aggiunta a quelle che segui' : 'Non segui più quest\'asta'); $('#cFav').textContent = ASTE.filter(a => seguitaD(a.id)).length; return; }
   const t = e.target.closest('[data-id]'); if (t) openPanel(t.dataset.id);
 });
+$('#top').addEventListener('click', e => {
+  if (e.target.closest('#tuttiAffari')) { st.quick = ['affari']; ordineAffari(); syncControls(); save(); scrollTo({top:$('.resbar').getBoundingClientRect().top + scrollY - 70, behavior:'smooth'}); return; }
+  const t = e.target.closest('[data-id]'); if (t) openPanel(t.dataset.id);
+});
+$('#top').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('[data-id]')) openPanel(e.target.dataset.id); });
 $('#results').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('[data-id]')) openPanel(e.target.dataset.id); });
 $('#scrim').addEventListener('click', () => { closePanel(); $('#side').classList.remove('on'); });
 $('#panel').addEventListener('click', e => {

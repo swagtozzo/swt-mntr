@@ -69,6 +69,15 @@ class Imp:
     def get(self, k, d=None): return d
 r = bot.esegui("cerca", "rolex", Imp(), {})
 ok("<b>1</b> aste" in r and "offerte entro" in r and "vendita" in r, "/cerca: solo aperte, con il termine per le offerte (e senza errori sui campi vuoti)")
+_dati = bot.dati_dashboard
+_fra = lambda g: (bot.ora_italia() + __import__("datetime").timedelta(days=g)).strftime("%Y-%m-%dT12:00")
+_af = lambda i, t, tipo, sc, **k: {"id": i, "titolo": t, "url": "https://p/" + i, "prezzo_base": 1000, "termine": _fra(5), "citta": "Teramo", "km": 40, "categoria": "auto_moto",
+                                   "affare": {"v": 5000, "costo": 2000, "tetto": 2500, "pct": 60, "margine": 3000, "da": "usato", "tipo": tipo, "anno": 2022, "km": 30000, "note": ["mancano le chiavi"], "score": sc}, **k}
+bot.dati_dashboard = lambda: {"aste": [_af("a", "Fiat Panda <1>", "a", 10), _af("m", "Honda SH", "m", 90), _af("x", "Vecchia", "a", 99, chiusa=True), {"id": "n", "titolo": "Senza stima", "url": "u"}]}
+r = bot.esegui("affari", "", Imp(), {})
+ok("<b>2 affari aperti</b>" in r and r.index("Honda SH") < r.index("Panda &lt;1&gt;") and "fermati a € 2.500" in r and "mancano le chiavi" in r, "/affari: solo aperti, il migliore primo, con tetto e avvertenze")
+ok("Honda" not in bot.esegui("affari", "auto", Imp(), {}) and "Panda" not in bot.esegui("affari", "moto", Imp(), {}) and "Honda" in bot.esegui("affari", "honda", Imp(), {}) and "Nessun affare" in bot.esegui("affari", "ferrari", Imp(), {}), "/affari auto, moto, parola, niente")
+bot.dati_dashboard = _dati
 r = bot.esegui("info", "", Imp(), {})
 ok("ore fa" in r and "campanello" in r and "Aste in dashboard: <b>2</b>" in r, "/info: dice da quanto è fermo il monitor")
 class Ut:
