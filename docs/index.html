@@ -756,7 +756,7 @@ function prepara(){
   applicaAlias();
   CHIUSE = (DATA.aste || []).filter(a => a.chiusa);
   ASTE = (DATA.aste || []).filter(a => { if (a.chiusa) return false; const d = parseD(limite(a)); return !d || d.getTime() > ieri || seguitaD(a.id); });
-  tutte().forEach(a => { if (!a.prezzo_base) a.prezzo_base = null; if (!a.offerta_minima) a.offerta_minima = null; if (!a.rialzo_minimo) a.rialzo_minimo = null; a._t = (a.titolo + ' ' + (a.descrizione||'') + ' ' + place(a) + ' ' + (a.tribunale||'') + ' ' + (a.categoria_portale||'')).toLowerCase(); a._l = limite(a); a._d = a._l ? dayKey(parseD(a._l)) : ''; });
+  tutte().forEach(a => { if (!a.prezzo_base) a.prezzo_base = null; if (!a.offerta_minima) a.offerta_minima = null; if (!a.rialzo_minimo) a.rialzo_minimo = null; a._t = (a.titolo + ' ' + (a.descrizione||'') + ' ' + (a.beni||'') + ' ' + place(a) + ' ' + (a.tribunale||'') + ' ' + (a.categoria_portale||'')).toLowerCase(); a._l = limite(a); a._d = a._l ? dayKey(parseD(a._l)) : ''; });
   renderHealth(); buildSide(); syncControls(); render();
   if (TOKEN) scaricaUtente(); else syncStato('', 'Solo questo dispositivo');
 }
@@ -989,6 +989,7 @@ function openPanel(id){
     ['Ribasso', a.ribasso_pct ? `−${a.ribasso_pct}%` : null],
     ['Valore di stima', a.stima ? euro(a.stima) + (a.sconto_stima != null ? ` · offerta minima ${a.sconto_stima >= 0 ? '−' : '+'}${Math.abs(a.sconto_stima)}%` : '') : null],
     ['Valore metallo', a.stima_oro ? `≈ ${euro(a.stima_oro.valore)} · ${a.stima_oro.dettaglio}` : null],
+    ['Offerta attuale', a.offerta_attuale ? euro(a.offerta_attuale) + ' (all\'ultimo controllo)' : null],
     ['Offerte entro', a.termine ? whenText(a.termine) : null, !!a.termine],
     [a.termine ? 'Vendita' : 'Chiusura', whenText(a.scadenza)],
     ['Cauzione indicata', euro(a.cauzione)],
@@ -1007,7 +1008,7 @@ function openPanel(id){
       ${a.immagine ? `<img class="pimg" referrerpolicy="no-referrer" src="${esc(a.immagine)}" alt="" onerror="this.remove()">` : ''}
       ${esitoHtml(a)}
       ${a.occasione ? `<div class="psec occbox"><h3>${BOLT}Perché è un'occasione</h3><ul>${a.occasione.motivi.map(m => `<li>${esc(m)}</li>`).join('')}</ul></div>` : ''}
-      <div class="psec">${metaHtml(a)}<h2 style="margin-top:8px">${esc(a.titolo)}</h2>${a.descrizione && a.descrizione !== a.titolo ? `<p>${esc(a.descrizione)}</p>` : ''}</div>
+      <div class="psec">${metaHtml(a)}<h2 style="margin-top:8px">${esc(a.titolo)}</h2>${a.descrizione && a.descrizione !== a.titolo ? `<p>${esc(a.descrizione)}</p>` : ''}${a.beni ? `<p><b>Che cosa contiene:</b> ${esc(a.beni)}</p>` : ''}</div>
       <div class="psec"><dl class="facts">${facts.map(([k,v,h]) => `<div class="${h?'hero':''}"><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></div>
       <div class="psec ai">
         <h3 class="aih">Valuta in un minuto</h3>

@@ -6,7 +6,7 @@ on:
   workflow_dispatch: {}       # pulsante "Run workflow" o comando /aggiorna del bot
   push:
     branches: [main]
-    paths: ["config.yaml", "privato.enc", "preferenze.json", "docs/index.html", "monitor.py", "extra.py", "esiti.py", "utente.py", "cifra.py", "requirements.txt", ".github/workflows/monitor.yml", "gobid/gobid.json"]
+    paths: ["config.yaml", "privato.enc", "preferenze.json", "docs/index.html", "monitor.py", "extra.py", "esiti.py", "fonti.py", "utente.py", "cifra.py", "requirements.txt", ".github/workflows/monitor.yml", "gobid/gobid.json"]
 
 permissions:
   contents: write     # SOLO per il ramo "stato" (lo stato del monitor); su main il monitor non scrive mai
@@ -74,6 +74,9 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           CHIAVE_DATI: ${{ secrets.CHIAVE_DATI }}
+          POSTA_UTENTE: ${{ secrets.POSTA_UTENTE }}         # facoltativi: casella dedicata agli avvisi dei portali
+          POSTA_PASSWORD: ${{ secrets.POSTA_PASSWORD }}
+          POSTA_SERVER: ${{ secrets.POSTA_SERVER }}
           GH_TOKEN: ${{ github.token }}   # solo per rileggere utente.enc aggiornato (lettura)
         run: python monitor.py
 

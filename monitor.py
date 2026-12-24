@@ -7,7 +7,8 @@ per i lotti nuovi che rispettano le regole.
 Fonti:
   - PVP  (Portale Vendite Pubbliche, Ministero della Giustizia) — API JSON pubblica
   - Gobid (gobid.it) — letto dal PC di casa (cartella pc/), caricato in gobid/gobid.json
-  - Agenzia del Demanio, Industrial Discount, AsteBusiness
+  - Agenzia del Demanio, Industrial Discount
+  - AsteBusiness (lotto per lotto), Affide (aste dei pegni), email di avviso dei portali: fonti.py
 
 Variabili d'ambiente (segreti GitHub):
   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID  (se mancano, gli avvisi vengono saltati)
@@ -31,6 +32,7 @@ from bs4 import BeautifulSoup
 
 import esiti
 import extra
+import fonti
 import utente as U
 from cifra import cifra, decifra, e_cifrato
 
@@ -39,7 +41,7 @@ CONFIG_FILE = ROOT / "config.yaml"
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 TZ = extra.TZ   # Europe/Rome, ora legale compresa
-VERSIONE = "3.0"
+VERSIONE = "3.1"
 
 CATEGORIE_LABEL = {
     "auto_moto": "Auto e moto",
@@ -72,7 +74,7 @@ CLASSIFICA = [
     ("moda_lusso", r"borse?\b|louis vuitton|\bgucci\b|\bprada\b|\bherm[eè]s\b|\bchanel\b|\bdior\b|balenciaga|moncler|abbigliament|calzatur|scarpe|sneaker|\bjordan\b|yeezy|nike dunk|off-white|pellett|capi d"),
     ("nautica", r"\bbarca|\bbarche|gommon|natante|imbarcazion|motoscaf|fuoribordo|veliero|yacht|\bgozzo|cabinato"),
     ("sport_outdoor", r"\bsurf|\bsup\b|kitesurf|windsurf|\bbici|biciclett|e-?bike|casco moto|tuta moto|dainese|alpinestars|palestra|fitness|tapis|attrezzatura sportiv|\bski\b|\bsci\b|snowboard|colnago|pinarello|cinelli"),
-    ("auto_moto", r"\bauto\b|autovettur|automobil|\bmoto\b|motocicl|motoveicol|scooter|ciclomotor|furgon|\bfiat\b|\bbmw\b|\baudi\b|mercedes|volkswagen|\bvw\b|\bford\b|toyota|renault|peugeot|alfa romeo|porsche|ferrari|lamborghini|maserati|jeep|land rover|ducati|yamaha|honda|kawasaki|harley|vespa|piaggio|quad\b"),
+    ("auto_moto", r"\bauto\b|autovettur|automobil|\bmoto\b|motocicl|motoveicol|scooter|ciclomotor|furgon|\bfiat\b|\bbmw\b|\baudi\b|mercedes|volkswagen|\bvw\b|\bford\b|toyota|renault|peugeot|alfa romeo|porsche|ferrari|lamborghini|maserati|jeep|land rover|ducati|yamaha|honda|kawasaki|harley|vespa|piaggio|quad\b|\blancia (?:y|ypsilon|delta|thema|musa|fulvia|flavia|phedra|voyager)|citro[eë]n|\bopel\b|[sš]koda|\bseat (?:ibiza|leon|arona|ateca|alhambra|tarraco)|nissan|suzuki|hyundai|\bkia\b|\bdacia\b|subaru|\bmazda\b|mitsubishi|\biveco\b|\bsmart (?:for|brabus)|\bmini (?:cooper|one|countryman|clubman)|volvo|lexus|jaguar|\btesla\b|abarth|triumph|\bktm\b|aprilia|guzzi|benelli|\bsym\b|kymco|husqvarna motorcycles|royal enfield|lambretta|autocaravan|\bcamper\b|motorhome|tg\. ?[a-z]{2} ?\d{3} ?[a-z]{2}\b"),
     ("macchinari", r"macchinar|macchine|attrezzatur|tornio|fresatric|centr[oi] di lavoro|escavator|muletto|carrell[oi] elevator|\bgru\b|compressor|\bpress[ae]\b|impianto|utensil|trattor|rimorchi|semirimorchi|camion"),
     ("immobili", r"immobil|appartament|villa\b|villino|terreno|capannon|negozio|abitazion|fabbricat|box auto|garage"),
 ]
@@ -85,8 +87,26 @@ RX_NON_ARTE = re.compile("|".join(_CL[c].pattern for c in ("orologi_gioielli", "
 NUOVE_CATEGORIE = {"collezionismo", "tech", "arte"}
 
 
-def categoria_pvp(cat_pvp: str, testo: str) -> str:
-    """Categoria per un lotto mobile del PVP: la categoria del portale, corretta col testo."""
+def testo_di(a) -> str:
+    """Tutto quello che si sa del bene: titolo, descrizione e testo dei singoli beni letto nella scheda."""
+    return " ".join(x for x in (a.get("titolo"), a.get("descrizione"), a.get("beni")) if x)
+
+
+RX_METALLO = re.compile(r"\b(?:in |d['’])?(?:oro|argento|platino)\b(?:\s+(?:giallo|bianco|rosa|rosso|e|\d+\s*(?:kt?|carati)?\b|kt|carati))*", re.I)
+
+
+def testo_ricerca(a) -> str:
+    """Testo su cui si cercano la tua lista e le parole chiave. Nelle aste dei pegni OGNI lotto è "oro giallo 18 kt":
+    lì il metallo non fa scattare la lista (ci pensa l'avviso sui pegni in chiusura), marche e monete sì."""
+    t = testo_di(a)
+    return RX_METALLO.sub(" ", t) if a.get("fonte") == "Affide" else t
+
+
+def categoria_pvp(cat_pvp: str, testo: str, tipo: str = "MOBILI") -> str:
+    """Categoria per un lotto non immobiliare del PVP: la categoria del portale, corretta col testo.
+    Aziende, quote, crediti, marchi e brevetti restano "altro": passano solo in Abruzzo o con le tue parole."""
+    if tipo in ("AZIENDE", "VALORI/CREDITI") or cat_pvp in ("MARCHI", "BREVETTI"):
+        return "altro"
     dal_testo = classifica_testo(testo, mobile=True)
     if dal_testo in NUOVE_CATEGORIE:
         return dal_testo
@@ -99,8 +119,9 @@ def riclassifica(a):
     """Lotti già in dashboard, classificati con le regole vecchie: li sposta nelle categorie nuove."""
     if a.get("categoria") == "immobili":
         return
-    testo = f"{a.get('titolo', '')} {a.get('descrizione', '')}"
-    nuova = classifica_testo(testo, mobile=True)
+    if a.get("fonte") == "Affide" or a.get("tipo_pvp"):
+        return
+    nuova = classifica_testo(testo_di(a), mobile=True)
     if nuova in NUOVE_CATEGORIE:
         a["categoria"] = nuova
 
@@ -292,6 +313,18 @@ def pvp_foto(b: dict) -> str | None:
     return None
 
 
+def pvp_testo_beni(b: dict, titolo: str = "", massimo: int = 500) -> str:
+    """Descrizione dei singoli beni, se dice qualcosa in più del titolo ("beni vari" fuori, un Rolex dentro)."""
+    gia, pezzi = extra._parole(titolo), []
+    for bene in b.get("beni") or []:
+        t = re.sub(r"\s+", " ", (bene or {}).get("descrizione") or "").strip()
+        nuove = extra._parole(t) - gia
+        if len(nuove) >= 2:
+            pezzi.append(t)
+            gia |= nuove
+    return " · ".join(pezzi)[:massimo]
+
+
 def pvp_applica(a: dict, b: dict, adesso: dt.datetime):
     """Mette nel lotto quello che dice la scheda PVP: portali, stima, termine per le offerte, cauzione, foto
     e i valori che possono cambiare dopo la pubblicazione (prezzo, offerta minima, data della vendita)."""
@@ -299,6 +332,10 @@ def pvp_applica(a: dict, b: dict, adesso: dt.datetime):
     a["portali_v"] = PORTALI_V
     a["letta"] = adesso.strftime("%Y-%m-%dT%H:%M")
     a.pop("ritiro", None)
+    if a.get("categoria") != "immobili":
+        beni = pvp_testo_beni(b, f"{a.get('titolo', '')} {a.get('descrizione', '')}")
+        if beni:
+            a["beni"] = beni
     stima = _positivo(b.get("impoStima"))
     if stima:
         a["stima"] = stima
@@ -438,6 +475,43 @@ def pvp_arricchisci(aste: list, max_richieste: int = 600, seguite: set | None = 
     return conta
 
 
+def pvp_sbircia(scartati: list, gia: list, filtri, massimo: int, adesso: dt.datetime, pausa: float = 0.3, s=None) -> list:
+    """Lotti mobili scartati perché il titolo non dice niente ("beni vari", "arredi e altro"): si apre la scheda UNA
+    volta e si guarda che cosa c'è dentro. Torna quelli che, letti per intero, interessano.
+    `gia` = ID già sbirciati (nello stato)."""
+    visti, s, salvati, lette, errori = set(gia), s or session(), [], 0, 0
+    for a in scartati:
+        if a["id"] in visti or a.get("tipo_pvp") or a.get("categoria") == "immobili":
+            continue
+        if lette >= massimo or errori >= 5:
+            break
+        try:
+            pvp_applica(a, pvp_scheda(s, a["id"].split("-", 1)[1]), adesso)
+            errori = 0
+        except NonPubblica:
+            pass
+        except PvpFermo:
+            break
+        except Exception:  # noqa: BLE001
+            errori += 1
+            continue
+        lette += 1
+        visti.add(a["id"])
+        gia.append(a["id"])
+        if a.get("beni"):
+            nuova = classifica_testo(testo_di(a), mobile=True)
+            if nuova not in ("altro", "macchinari"):       # "attrezzatura" c'è in metà degli arredi: non basta
+                a["categoria"] = nuova
+            if filtri.tieni(a):
+                salvati.append(a)
+        if pausa:
+            time.sleep(pausa)
+    del gia[:-6000]
+    if lette:
+        log(f"  Lotti con titolo generico aperti: {lette}, recuperati {len(salvati)}")
+    return salvati
+
+
 # provincia -> regione, se il PVP non risponde alla richiesta dell'elenco (433 KB, spesso in timeout)
 _REGIONE_SIGLE = {
     "Abruzzo": "AQ CH PE TE", "Basilicata": "MT PZ", "Calabria": "CS CZ KR RC VV", "Campania": "AV BN CE NA SA",
@@ -517,7 +591,7 @@ def pvp_normalizza(x: dict, regioni: dict) -> dict:
     if x.get("tipoLotto") == "IMMOBILI":
         cat = "immobili"
     else:
-        cat = categoria_pvp(cat_pvp, testo)
+        cat = categoria_pvp(cat_pvp, testo, x.get("tipoLotto") or "MOBILI")
     vendita = x.get("dataOraVendita") or x.get("dataVendita")
     return {
         "id": f"pvp-{x['id']}",
@@ -526,7 +600,7 @@ def pvp_normalizza(x: dict, regioni: dict) -> dict:
         "descrizione": testo[:400] if len(testo) > 140 else "",
         "categoria": cat,
         "categoria_portale": cat_pvp.replace("_", " ").title(),
-        "prezzo_base": x.get("prezzoBaseAsta"),
+        "prezzo_base": x.get("prezzoBaseAsta") or None,
         "offerta_minima": x.get("offertaMinima") or None,
         "rialzo_minimo": x.get("rialzoMinimo") or None,
         "ribasso_pct": None,
@@ -542,6 +616,7 @@ def pvp_normalizza(x: dict, regioni: dict) -> dict:
         "lotto": x.get("numeroLotto"),
         "immagine": None,
         "url": PVP_DETTAGLIO.format(id=x["id"]),
+        **({"tipo_pvp": x["tipoLotto"]} if x.get("tipoLotto") in ("AZIENDE", "VALORI/CREDITI") else {}),
     }
 
 
@@ -785,7 +860,8 @@ ASTEBUS = "https://www.astebusiness.it"
 
 
 def astebusiness_scarica(s):
-    p, ultima = 1, 1
+    """Ogni lotto, non ogni asta: si apre la pagina di ciascuna asta aperta (una quindicina) e si leggono i lotti."""
+    p, ultima, n_lotti = 1, 1, 0
     while p <= ultima:
         r = get_retry(lambda: s.get(ASTEBUS + "/it/online-auction", timeout=60, params={
             "page": p, "onlyAuctions": "true", "status": 1, "reservePrice": 0, "fromPrice": 0, "toPrice": 0},
@@ -796,9 +872,25 @@ def astebusiness_scarica(s):
         ultima = int(j.get("last_page") or 1)
         dati = j.get("data") or []
         log(f"  AsteBusiness pagina {p}/{ultima}: {len(dati)} aste")
-        yield from dati
+        for x in dati:
+            if x.get("idInserzioneEspVendita"):          # è un annuncio del PVP: lo leggiamo già da lì
+                yield astebusiness_normalizza(x)
+                continue
+            url = url_web(x.get("url"))
+            if not url:
+                continue
+            q = get_retry(lambda: s.get(url, timeout=60))
+            q.raise_for_status()                         # se una pagina manca la fonte risulta "in errore": niente finte chiusure
+            for a in fonti.astebusiness_lotti(q.text, x, vuoto, regione_canonica):
+                cat = (x.get("category") or "").lower()
+                testo = a["titolo"] + " " + a["descrizione"]
+                a["categoria"] = "immobili" if "immobili" in cat else "nautica" if "nautica" in cat else classifica_testo(testo, mobile=True)
+                n_lotti += 1
+                yield a
+            time.sleep(0.4)
         p += 1
         time.sleep(0.5)
+    log(f"  AsteBusiness: {n_lotti} lotti singoli")
 
 
 def astebusiness_normalizza(x: dict) -> dict:
@@ -811,15 +903,15 @@ def astebusiness_normalizza(x: dict) -> dict:
     a["categoria_portale"] = x.get("category") or ""
     a["tribunale"] = x.get("salesTypeName") or ""
     a["lotto"] = f"Asta {x.get('auctionNumber')}"
-    if x.get("experimentReducedPrice"):
-        try:
-            a["prezzo_base"] = float(x["experimentReducedPrice"])
-        except (TypeError, ValueError):
-            pass
+    # "experimentReducedPrice" è la PERCENTUALE di ribasso (50 = -50%), non un prezzo
+    ribasso = fonti.numero(str(x.get("experimentReducedPrice") or ""))
+    if ribasso and ribasso < 100:
+        a["ribasso_pct"] = int(ribasso)
     a["immagine"] = ASTEBUS + x["imagePath"] if x.get("imagePath") else None
     a["pvp_id"] = x.get("idInserzioneEspVendita")
     try:
-        a["esperimento"] = int(x.get("experimentNumber") or 0) or None
+        n = int(x.get("experimentNumber") or 0)
+        a["esperimento"] = n if 0 < n <= 30 else None      # nelle aste importate dal PVP è un numero interno
     except (TypeError, ValueError):
         pass
     cat = (x.get("category") or "").lower()
@@ -831,8 +923,8 @@ def astebusiness_normalizza(x: dict) -> dict:
 
 # ---------------------------------------------------------------- filtri e avvisi
 
-_DATA = r"\D{0,25}?(?:\d{1,2}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*)?((?:19[5-9]|20[0-3])\d)\b"
-RX_ANNO_FORTE = re.compile(r"(?:immatricolat\w*|immatr\.?|anno(?: di)?(?: costruzione| fabbricazione| immatricolazione| modello)?|prima volta nel|costruit\w*)" + _DATA, re.I)
+_DATA = r"\D{0,25}?(?:\d{1,2}\s*[/.-]\s*(?:\d{1,2}\s*[/.-]\s*)?)?((?:19[5-9]|20[0-3])\d)\b"
+RX_ANNO_FORTE = re.compile(r"(?:immatricolat\w*|immatr\.?|imm\.|anno(?: di)?(?: costruzione| fabbricazione| immatricolazione| modello)?|prima volta nel|costruit\w*)" + _DATA, re.I)
 RX_ANNO_DEBOLE = re.compile(r"\b(?:del|dal)\s+((?:19[5-9]|20[0-3])\d)\b", re.I)
 RX_PROCEDURA = re.compile(r"(?:r\.?\s?g\.?|n\.|nr\.?|numero|procedura|esecuzione|fallimento|liquidazione|lotto)\s*[\w./-]{0,12}\s+(?:del|dal)\s+(?:19|20)\d\d", re.I)
 
@@ -869,7 +961,7 @@ class Lista:
             })
 
     def trova(self, a) -> list[str]:
-        testo = f"{a.get('titolo', '')} {a.get('descrizione', '')}"
+        testo = testo_ricerca(a)
         out = []
         for v in self.voci:
             if not v["parole"].search(testo):
@@ -920,7 +1012,7 @@ class Filtri:
     def parole_trovate(self, a) -> list[str]:
         if not self.kw:
             return []
-        testo = f"{a['titolo']} {a['descrizione']}"
+        testo = testo_ricerca(a)
         return sorted({m.group(0).lower() for m in self.kw.finditer(testo)})
 
     def tieni(self, a) -> bool:
@@ -931,7 +1023,7 @@ class Filtri:
             return False
         a["parole"] = self.parole_trovate(a)
         a["lista"] = self.lista.trova(a) or None
-        if a["lista"]:
+        if a["lista"] or a.get("email"):          # le email arrivano da ricerche che hai scelto tu sul portale
             return True
         if self.tutto_regioni and (a.get("regione") or "").lower() in self.tutto_regioni \
                 and not (self.tutto_escludi and self.tutto_escludi.search(f"{a['titolo']} {a['descrizione']}")):
@@ -963,7 +1055,7 @@ RX_TENT_ORD = re.compile(r"\b(%s)\s+(?:esperimento|tentativo|vendita|asta|incant
 
 
 def tentativo(a) -> int | None:
-    if a.get("esperimento"):
+    if a.get("esperimento") and a["esperimento"] <= 30:
         return a["esperimento"]
     testo = f"{a.get('titolo', '')} {a.get('descrizione', '')} {a.get('tribunale', '')}"
     n = [int(m.group(1)) for m in RX_TENT.finditer(testo) if 1 < int(m.group(1)) < 30]
@@ -978,6 +1070,24 @@ def chiave_storico(a) -> str | None:
         return None
     base = "|".join(str(x or "").lower() for x in (a.get("tribunale"), a.get("procedura"), a.get("lotto"), a.get("citta")))
     return base + "#" + extra.firma_testo(a.get("titolo"))
+
+
+RX_AUTO_NO = re.compile(r"quota (?:di|pari)|\b1/\d\b|ricambi|incident|sinistrat|demoli|rottam|non marciant|carcass|semirimorch|\brimorchi|"
+                        r"carrell|trattore stradale|priv[oa] di (?:targa|documenti)|senza documenti|fermo amministrativo|motore fuso|fus[oa]\b", re.I)
+SOGLIE_AUTO = ((2022, 9000), (2019, 6500), (2016, 4000), (2013, 2500))
+
+
+def auto_sottoprezzo(a, soglie=SOGLIE_AUTO) -> str | None:
+    """Veicolo recente a un prezzo basso per il suo anno. È un segnale grezzo (non conosce km né stato), serve a
+    non lasciarsi sfuggire i mezzi recenti in tutta Italia: prima si avvisava solo vicino casa."""
+    if a.get("categoria") != "auto_moto":
+        return None
+    testo, paghi = testo_di(a), a.get("offerta_minima") or a.get("prezzo_base")
+    anno = anno_bene(testo)
+    if not anno or not paghi or paghi < 50 or RX_AUTO_NO.search(testo):
+        return None
+    limite = next((p for y, p in soglie if anno >= int(y)), 0)
+    return f"mezzo del {anno} a {euro(paghi)}: prezzo basso per l'anno" if paghi <= limite else None
 
 
 def valuta_occasione(a, storico: dict, occ_cfg: dict, oggi_iso: str):
@@ -997,7 +1107,9 @@ def valuta_occasione(a, storico: dict, occ_cfg: dict, oggi_iso: str):
         if not h or a["prezzo_base"] > h[0]:
             storico[k] = [a["prezzo_base"], oggi_iso] if not h else [max(h[0], a["prezzo_base"]), h[1]]
     so = a.get("stima_oro")
-    sotto_oro = bool(so and a.get("prezzo_base") and a["prezzo_base"] <= so["valore"] * float(occ_cfg.get("sotto_valore_oro", 0.85)))
+    # nelle aste dei pegni la base è quasi sempre al 75% del metallo: lì "occasione" è solo ciò che sta ben sotto
+    soglia_oro = float(occ_cfg.get("sotto_valore_oro_pegni", 0.60) if a["fonte"] == "Affide" else occ_cfg.get("sotto_valore_oro", 0.85))
+    sotto_oro = bool(so and a.get("prezzo_base") and a["prezzo_base"] <= so["valore"] * soglia_oro)
     if sotto_oro:
         motivi.append(f"prezzo base sotto il valore del metallo (≈ {euro(so['valore'])})")
     # prezzo rispetto al valore di stima del perito (PVP): conta quanto puoi pagare davvero (offerta minima)
@@ -1013,6 +1125,9 @@ def valuta_occasione(a, storico: dict, occ_cfg: dict, oggi_iso: str):
             sconto_forte = sconto >= int(occ_cfg.get("sconto_stima_forte", 60))
     else:
         a.pop("sconto_stima", None)
+    auto = auto_sottoprezzo(a, [tuple(x) for x in occ_cfg.get("auto_prezzi") or SOGLIE_AUTO]) if occ_cfg.get("auto_sottoprezzo", True) else None
+    if auto:
+        motivi.append(auto)
     raggio = occ_cfg.get("raggio_casa_km")
     casa = {r.lower() for r in occ_cfg.get("regioni_casa") or []}
     if raggio and a.get("km") is not None:
@@ -1022,7 +1137,7 @@ def valuta_occasione(a, storico: dict, occ_cfg: dict, oggi_iso: str):
         motivi.append(f"vicino a casa ({a['regione']})")
     if a.get("parole"):
         motivi.append("contiene: " + ", ".join(a["parole"][:4]))
-    punti = len(motivi) + (2 if sotto_oro else 0) + (2 if sconto_forte else 0)   # sconto forte sulla stima basta da solo   # comprare oro sotto il suo valore basta da solo
+    punti = len(motivi) + (2 if sotto_oro else 0) + (2 if sconto_forte else 0) + (2 if auto else 0)   # sconto forte sulla stima basta da solo   # comprare oro sotto il suo valore basta da solo
     a["occasione"] = {"punti": punti, "motivi": motivi} if punti >= int(occ_cfg.get("punti_min", 2)) else None
 
 
@@ -1047,7 +1162,9 @@ def regole_avviso(cfg):
 def regola_che_scatta(a, regole):
     if a.get("lista"):
         return "Nella tua lista: " + ", ".join(a["lista"])
-    testo = f"{a['titolo']} {a['descrizione']}"
+    if a.get("email"):
+        return f"Da {a['fonte']} (avviso email)"
+    testo = testo_ricerca(a)
     for r in regole:
         if r["categorie"] and a["categoria"] not in r["categorie"]:
             continue
@@ -1080,6 +1197,11 @@ def euro(v):
 def telegram_chat():
     """TELEGRAM_CHAT_ID può contenere più ID separati da virgola: l'avviso arriva a tutti."""
     return [c.strip() for c in os.environ.get("TELEGRAM_CHAT_ID", "").replace(";", ",").split(",") if c.strip()]
+
+
+def di_notte() -> bool:
+    """Dalle 23 alle 7 gli avvisi sui lotti arrivano senza suono (i promemoria sulle aste seguite suonano sempre)."""
+    return not 7 <= extra.ora_italia().hour < 23
 
 
 def _tg(metodo: str, dati: dict, tentativi: int = 3):
@@ -1122,8 +1244,8 @@ def _senza_html(t: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", t))
 
 
-def _telegram_invia_a(chat, testo, reply_markup=None, n=1) -> bool:
-    dati = {"chat_id": chat, "text": testo, "parse_mode": "HTML", "disable_web_page_preview": "true"}
+def _telegram_invia_a(chat, testo, reply_markup=None, n=1, muto="false") -> bool:
+    dati = {"chat_id": chat, "text": testo, "parse_mode": "HTML", "disable_web_page_preview": "true", "disable_notification": muto}
     if reply_markup:
         dati["reply_markup"] = reply_markup
     ok, codice, err = _tg("sendMessage", dati)
@@ -1172,7 +1294,7 @@ def calcola_dintorni(aste: list, massimo: int) -> int:
 
 
 def aggiorna_perche(a):
-    testo = f"{a.get('titolo', '')} {a.get('descrizione', '')}"
+    testo = testo_di(a)
     anno = anno_bene(testo) if a.get("categoria") in ("auto_moto", "nautica") else None
     a["perche"] = extra.perche_interessa(a, anno) or None
 
@@ -1194,11 +1316,39 @@ def tra_quanto(sc):
 ABBREVIAZIONI = {"nr", "num", "mod", "art", "matr", "tel", "rif", "cod", "tip", "sig", "lt", "ecc", "fg", "part", "sub", "cat", "rep", "mapp", "foglio", "kw", "cil", "imm", "targa", "tg", "telaio"}
 
 
+RX_LOTTO_INIZIO = re.compile(r"^\W*(?:\(?\s*(?:rif\.?|lotto)\s*(?:unico|(?:n\.?|nr\.?|n°|numero)?\s*(?:\d[\w/]{0,7}|[a-z]\b))\s*\)?\s*(?:[:)\-–.,]\s*|\s+(?=[A-Z]{3})))+", re.I)
+SIGLE_MAIUSCOLE = {"BMW", "VW", "KTM", "SUV", "GPL", "TDI", "TSI", "CNC", "USA", "LED", "SYM", "AMG", "DAF", "MAN", "IVECO", "KTM", "JCB", "CDTI",
+                   "GTI", "HP", "KW", "PC", "TV", "DVD", "HDI", "JTD", "DCI", "CRDI", "STI", "GT", "RS", "MT", "TG", "ABS", "LG", "RTX", "IVG"}
+
+
+def _minuscole(t: str) -> str:
+    """"MOTOCICLO APRILIA TG. AM75625" -> "Motociclo Aprilia tg. AM75625": gli annunci urlati si leggono male."""
+    lettere = [c for c in t if c.isalpha()]
+    if len(lettere) < 12 or sum(c.isupper() for c in lettere) / len(lettere) < 0.7:
+        return t
+    piccole = {"DI", "DA", "DEL", "DELLA", "DELLE", "DEI", "CON", "E", "IN", "A", "AL", "PER", "SU", "TG", "ED", "UNA", "UN", "KM", "CC", "ANNO", "TARGA", "TARGATO", "TARGATA"}
+
+    def f(m):
+        p = m.group(0)
+        if any(c.isdigit() for c in p) or p in SIGLE_MAIUSCOLE - {"TG"}:
+            return p
+        return p.lower() if p in piccole else p.capitalize()
+    r = re.sub(r"[^\W_][\w']*", f, t)
+    return r[:1].upper() + r[1:]
+
+
 def titolo_breve(t: str, n: int = 90) -> str:
-    """Prima frase del titolo, accorciata: gli annunci del PVP sono spesso paragrafi interi."""
+    """Prima frase del titolo, accorciata e ripulita: gli annunci del PVP sono spesso paragrafi interi."""
     t = re.sub(r"\s+", " ", t or "").strip()
-    t = re.sub(r"^(?:lotto\s*(?:n\.?\s*)?[\w]+\s*[:)\-–]\s*)?(?:diritti? pari alla\s*)?"
+    # parole incollate: "TG. AM75625PROVVISTA DI CHIAVE,SPROVVISTA" -> spazi dove mancano
+    t = re.sub(r"(?<=\d)(?=(?:PROVVIST|SPROVVIST|ALIMENTAZ|IMMATRICOL|CILINDR|TELAIO|COLORE|CHILOMETR)[A-Z])", " ", t)
+    t = re.sub(r",(?=[A-Za-zÀ-ù]{3})", ", ", t)
+    senza = RX_LOTTO_INIZIO.sub("", t)
+    t = senza if len(senza) >= 6 else t
+    t = re.sub(r"^(?:diritti? pari alla\s*)?"
                r"piena propriet[aà]\s*(?:\(?1/1\)?\s*)?(?:di|del|della|dell.|su)?\s*", "", t, flags=re.I)
+    t = re.sub(r"\s*-?\s*vendita telematica sulla piattaforma\s*(?:www\.)?\S+(?:\s*n\.?\s*[\d.]+)?", "", t, flags=re.I).strip()
+    t = _minuscole(t)
     t = t[:1].upper() + t[1:]
     frase = t
     for m in re.finditer(r"(?<=[a-z0-9àèéìòù)])[.;](?:\s|$)", t):
@@ -1229,7 +1379,7 @@ def messaggio(a, regola):
         luogo += f" ({a['provincia']})"
     if a.get("km") is not None:
         luogo += f" · {a['km']} km"
-    prezzo = f"💶 <b>{euro(a['prezzo_base'])}</b>"
+    prezzo = f"💶 <b>{euro(a['prezzo_base'])}</b>" if a.get("prezzo_base") else "💶 prezzo nella scheda"
     if a.get("offerta_minima") and a["offerta_minima"] != a.get("prezzo_base"):
         prezzo += f" · min {euro(a['offerta_minima'])}"
     if a.get("ribasso_pct"):
@@ -1247,7 +1397,9 @@ def messaggio(a, regola):
         (f"💡 {e(' · '.join(a['perche']))}" if a.get("perche") else None),
         "",
         prezzo,
-        f"🪙 metallo ≈ {euro(a['stima_oro']['valore'])}" if a.get("stima_oro") else None,
+        (f"🪙 oro/argento ≈ {euro(a['stima_oro']['valore'])}"
+         + (f" · la base è il {round(100 * a['prezzo_base'] / a['stima_oro']['valore'])}%" if a.get("prezzo_base") and a["stima_oro"]["valore"] else ""))
+        if a.get("stima_oro") else None,
         f"📍 {e(luogo)}" if luogo else None,
         f"⏰ {e(quando)}" + (f" · {tq}" if tq else ""),
         f"🔨 vendita {e(quando_it(a['scadenza']).replace(' ore ', ', '))}" if lim and lim == a.get("termine") else None,
@@ -1279,16 +1431,16 @@ def telegram_avviso(a, regola, chats: list | None = None) -> list:
     chats = tutte if chats is None else [c for c in chats if c in tutte]
     if not os.environ.get("TELEGRAM_BOT_TOKEN"):
         return list(chats)
-    testo = messaggio(a, regola)
+    testo, muto = messaggio(a, regola), "true" if di_notte() else "false"
     tastiera = json.dumps({"inline_keyboard": bottoni_avviso(a)})
     mancati = []
     for chat in chats:
         ok = False
         if a.get("immagine") and len(testo) <= 1024:
             ok, _, _ = _tg("sendPhoto", {"chat_id": chat, "photo": a["immagine"], "caption": testo, "parse_mode": "HTML",
-                                         "reply_markup": tastiera})
+                                         "reply_markup": tastiera, "disable_notification": muto})
         if not ok:   # niente foto, o Telegram non riesce a scaricarla
-            ok = _telegram_invia_a(chat, testo, tastiera, tutte.index(chat) + 1)
+            ok = _telegram_invia_a(chat, testo, tastiera, tutte.index(chat) + 1, muto)
         if not ok:
             mancati.append(chat)
     return mancati
@@ -1298,6 +1450,9 @@ def telegram_avviso(a, regola, chats: list | None = None) -> list:
 
 class _Spenta(Exception):
     pass
+
+
+RX_PROVA = re.compile(r"^\W*(?:vendita|asta|lotto) di (?:test|prova)\b", re.I)
 
 
 class DatiIllegibili(Exception):
@@ -1415,7 +1570,69 @@ def ultimo_ok(stato: dict, fonte: str, ultimo: str | None) -> str | None:
     return (stato.get("ultimo_ok") or {}).get(fonte) or ultimo
 
 
-def manda_avvisi(cfg, stato, tenute, nuovi, tardive, regole, registro, modalita, adesso) -> int:
+def affide(stato: dict, adesso, cfg, esistenti: dict):
+    s = session()
+    s.headers["User-Agent"] = fonti.UA
+    # i lotti già in dashboard non si riaprono; nella memoria a parte restano solo quelli che i filtri scartano
+    memoria = stato.setdefault("affide", {})
+    memoria["_lotti"] = {**memoria.get("_lotti", {}), **{k.split("-", 1)[1]: a for k, a in esistenti.items() if a["fonte"] == "Affide" and not a.get("email")}}
+    for a in fonti.affide_scarica(s, vuoto, memoria, adesso, int(cfg.get("affide_per_giro", 350)), log=log):
+        a["categoria"] = "orologi_gioielli"
+        yield a
+
+
+def pegni_in_chiusura(stato, tenute, seguite, prezzo_oro, adesso, cfg, registro) -> int:
+    """Offerta corrente sui pegni Affide che chiudono presto (o che segui) e, una volta per lotto, i più convenienti
+    rispetto all'oro che contengono. Il prezzo può ancora salire: il messaggio lo dice."""
+    entro = (adesso + dt.timedelta(hours=26)).strftime("%Y-%m-%dT%H:%M")
+    miei = [a for a in tenute if a["fonte"] == "Affide" and (a.get("scadenza") or "9999") <= entro]
+    if not miei:
+        return 0
+    s = session()
+    s.headers["User-Agent"] = fonti.UA
+    off = fonti.affide_offerte(s, [a["id"].split("-", 1)[1] for a in miei], log)
+    for a in miei:
+        v = off.get(a["id"].split("-", 1)[1])
+        if v and v[0]:
+            a["offerta_attuale"] = v[0]
+    ore, soglia = float(cfg.get("pegni_ore", 3)), float(cfg.get("pegni_soglia", 0.70))
+    buoni = [x for x in fonti.ultima_chiamata(miei, off, prezzo_oro, adesso, ore, soglia, 40)
+             if not registro.gia(extra.Registro.chiave("pegno", x[3]["id"]))][:10]
+    if not buoni:
+        return 0
+    righe = [f"⏳ <b>Pegni Affide in chiusura sotto il valore dell'oro</b> (oro {prezzo_oro:.0f} €/g)"]
+    for rapporto, prezzo, valore, a in buoni:
+        righe.append(f"\n• <a href=\"{html.escape(a['url'])}\">{html.escape(titolo_breve(a['titolo'], 60))}</a>\n"
+                     f"   {euro(prezzo)} adesso · oro ≈ {euro(valore)} ({round(rapporto * 100)}%) · {a['oro_fino']:g} g fini · chiude {a['scadenza'][11:16]}")
+    righe.append("\nPrezzi ancora in salita e diritti d'asta esclusi: decidi prima il tuo massimo.")
+    if telegram_invia("\n".join(righe)):
+        for x in buoni:
+            registro.segna(extra.Registro.chiave("pegno", x[3]["id"]))
+    log(f"  Pegni in chiusura segnalati: {len(buoni)}")
+    return len(buoni)
+
+
+def occasioni_gia_aperte(aste, adesso, massimo: int = 20) -> bool:
+    ora = adesso.strftime("%Y-%m-%dT%H:%M")
+    aperte = [a for a in aste if (extra.limite(a) or "9999") > ora and not extra.ritirata(a)]
+    if not aperte:
+        return True
+    righe = [f"⚡ <b>{len(aperte)} occasioni già aperte che prima non riconoscevo</b>",
+             "Le migliori (le altre in dashboard, ordina per «Occasioni prima»):"]
+    for a in aperte[:massimo]:
+        dove = a.get("citta") or a.get("regione") or ""
+        km = f" · {a['km']} km" if a.get("km") is not None else ""
+        lim = extra.limite(a)
+        righe.append(f"• <a href=\"{html.escape(a['url'])}\">{html.escape(titolo_breve(a['titolo'], 60))}</a>\n"
+                     f"   <b>{euro(a.get('offerta_minima') or a.get('prezzo_base'))}</b> · {html.escape(dove)}{km}"
+                     + (f" · entro {lim[8:10]}/{lim[5:7]}" if lim else ""))
+    # Telegram accetta 4096 caratteri: si tolgono le ultime righe, mai un pezzo di riga
+    while len("\n".join(righe)) > 3900:
+        righe.pop()
+    return bool(telegram_invia("\n".join(righe)))
+
+
+def manda_avvisi(cfg, stato, tenute, nuovi, tardive, regole, registro, modalita, adesso, viste=()) -> int:
     """Avvisi sui lotti: lista, arretrati della lista, coda del giro prima, nuovi, occasioni scoperte dopo.
     Quelli oltre il massimo e quelli che Telegram non ha accettato vanno in stato["coda_avvisi"] e partono
     al giro dopo (prima si perdevano). La coda scade dopo 3 giorni o quando l'asta non è più in dashboard."""
@@ -1430,7 +1647,16 @@ def manda_avvisi(cfg, stato, tenute, nuovi, tardive, regole, registro, modalita,
     if modalita == "riepilogo":
         freschi = [a for a in freschi if a.get("lista")]       # il resto arriva nel riepilogo del mattino
         tardive = []
-    tardive = sorted(tardive, key=lambda a: -(a.get("sconto_stima") or 0))[:int(cfg.get("occasioni_tardive_per_giro", 10))]
+    tardive = sorted(tardive, key=lambda a: (-a["occasione"]["punti"], -(a.get("sconto_stima") or 0), a.get("km") or 9999))
+    if stato.get("occ_viste") is None and len(tardive) > int(cfg.get("occasioni_tardive_per_giro", 10)):
+        # primo giro con un segnale nuovo: le occasioni già in dashboard in UN messaggio, non in decine
+        if occasioni_gia_aperte(tardive, adesso):
+            viste = set(viste) | {a["id"] for a in tardive}
+        tardive = []
+    tardive = tardive[:int(cfg.get("occasioni_tardive_per_giro", 10))]
+    # da qui in poi queste sono "viste"; le altre restano per i giri successivi
+    con_occ = {a["id"] for a in tenute if a.get("occasione")}
+    stato["occ_viste"] = sorted((set(viste) | {a["id"] for a in tardive} | id_nuovi) & con_occ)
     stato["lista_avvisati"] = sorted((gia_lista | {a["id"] for a in tenute if a.get("lista")}) & set(per_id))
 
     voci, visti = [], set()
@@ -1532,13 +1758,34 @@ def main():
         # Al primo avvio si guardavano solo gli ultimi `backfill_giorni`: così se ne perdevano.
         recupero = not stato.get("pvp_recupero_fatto")
         dal_pvp = min(dal, oggi_d - dt.timedelta(days=int(cfg.get("recupero_giorni", 240)))) if recupero else dal
-        for tipo in ["MOBILI", "IMMOBILI"]:
+        tipi_noti = set(stato.get("pvp_tipi") or ["MOBILI", "IMMOBILI"])
+        tipi_letti = {"MOBILI", "IMMOBILI"}
+        for tipo in ["MOBILI", "IMMOBILI", "ALTRO", "AZIENDE", "VALORI/CREDITI"]:
             if tipo == "IMMOBILI" and "immobili" not in filtri.cat_attive:
                 continue
             sottocat = cat_mobili if tipo == "MOBILI" and cat_mobili else [None]
+            # tipo mai letto prima (dalla 3.1): si recuperano anche i suoi annunci vecchi ancora aperti
+            dal_tipo = dal_pvp if tipo in tipi_noti else min(dal_pvp, oggi_d - dt.timedelta(days=int(cfg.get("recupero_giorni", 240))))
+            if tipo not in ("MOBILI", "IMMOBILI"):
+                # tipi secondari: se uno non risponde si riprova al giro dopo, senza dare per guasto tutto il PVP
+                try:
+                    letti = list(pvp_scarica(s, tipo, dal_tipo))
+                except Exception as e:  # noqa: BLE001
+                    log(f"  PVP {tipo}: non letto ({type(e).__name__})")
+                    continue
+                tipi_letti.add(tipo)
             for c in sottocat:
-                for x in pvp_scarica(s, tipo, dal_pvp, c):
+                for x in (pvp_scarica(s, tipo, dal_tipo, c) if tipo in ("MOBILI", "IMMOBILI") else letti):
+                    if RX_PROVA.search(x.get("descLotto") or ""):
+                        continue
                     a = pvp_normalizza(x, regioni)
+                    if tipo not in tipi_noti:
+                        if (a.get("scadenza") or "9999")[:10] < oggi_d.isoformat():
+                            continue
+                        a["_recupero"] = tipo != "ALTRO"      # in "Altro" ci sono anche auto e furgoni: quelli si avvisano
+                        raccolti.append(a)
+                        n += 1
+                        continue
                     pub = x.get("dataPubblicazione")
                     if recupero and pub and dt.date.fromisoformat(pub[:10]) < dal:
                         if (a.get("scadenza") or "9999")[:10] < oggi_d.isoformat():
@@ -1546,6 +1793,7 @@ def main():
                         a["_recupero"] = True   # niente avviso "nuovo" (la tua lista arriva col recupero avvisi)
                     raccolti.append(a)
                     n += 1
+        stato["pvp_tipi"] = sorted(tipi_noti | tipi_letti)
         if recupero:
             stato["pvp_recupero_fatto"] = True
             log(f"  PVP: recupero profondo dal {dal_pvp}")
@@ -1608,7 +1856,21 @@ def main():
                                         else oggi_d - dt.timedelta(days=120), cache_bandi))
     ultimo_id = int(stato.get("inddisc_ultimo_id") or 0)
     raccogli("Industrial Discount", inddisc_scarica(session(), ultimo_id, "Industrial Discount" not in inizializzate))
-    raccogli("AsteBusiness", (astebusiness_normalizza(x) for x in astebusiness_scarica(session())), completo=True)
+    raccogli("AsteBusiness", astebusiness_scarica(session()), completo=True)
+    raccogli("Affide", affide(stato, adesso_dt, cfg, esistenti), completo=True)
+    posta_u, posta_p = os.environ.get("POSTA_UTENTE", "").strip(), os.environ.get("POSTA_PASSWORD", "").strip()
+    if posta_u and posta_p and attiva("email"):
+        inizializzate.add("Email")
+        try:
+            da_posta = list(fonti.posta_scarica(posta_u, posta_p, os.environ.get("POSTA_SERVER", "").strip(), stato.setdefault("posta", {}),
+                                                vuoto, log=log))
+            for a in da_posta:
+                a["categoria"] = classifica_testo(testo_di(a))
+                inizializzate.add(a["fonte"])
+            raccolti += da_posta
+            esito_fonti["Email"] = {"ok": True, "letti": len(da_posta)}
+        except Exception as e:  # noqa: BLE001
+            esito_fonti["Email"] = {"ok": False, "errore": f"casella non leggibile ({type(e).__name__}): controlla POSTA_UTENTE e POSTA_PASSWORD"}
     if gobid_visti and esito_fonti.get("Gobid", {}).get("ok"):
         elenco_completo["Gobid"] = gobid_visti
     if INDDISC_STATO.get("max_id"):
@@ -1631,20 +1893,22 @@ def main():
     for a in raccolti:
         if a.get("pvp_id") and f"pvp-{a['pvp_id']}" in pvp_ids:
             extra.registra_alias(alias_reg, a["id"], f"pvp-{a['pvp_id']}", a, oggi_d.isoformat())
-    raccolti = [a for a in raccolti if not (a.get("pvp_id") and f"pvp-{a['pvp_id']}" in pvp_ids)]
+    raccolti = [a for a in raccolti if not (a.get("pvp_id") and (f"pvp-{a['pvp_id']}" in pvp_ids or fonti.RX_CODICE.match(a["titolo"])))]
 
     # --- filtra, unisci, individua i nuovi
-    nuovi = []
+    nuovi, scartati = [], []
     adesso = adesso_dt.strftime("%Y-%m-%dT%H:%M")
     for a in raccolti:
         da_recupero = a.pop("_recupero", False)
         if not filtri.tieni(a):
+            if a["fonte"] == "PVP" and not da_recupero and a["id"] not in esistenti:
+                scartati.append(a)
             continue
         prec = esistenti.get(a["id"])
         if prec:
             a["visto_il"] = prec.get("visto_il", adesso)
             for k in ("portali", "portali_v", "stima", "immagine", "foto_cercata", "bando", "dintorni",
-                      "termine", "cauzione", "letta", "ritiro"):
+                      "termine", "cauzione", "letta", "ritiro", "beni"):
                 if prec.get(k) and not a.get(k):
                     a[k] = prec[k]
             if (prec.get("scadenza") or "")[:16] != (a.get("scadenza") or "")[:16]:
@@ -1670,6 +1934,14 @@ def main():
 
     if attiva("pvp") and esito_fonti.get("PVP", {}).get("ok"):
         try:
+            for a in pvp_sbircia(scartati, stato.setdefault("sbirciati", []), filtri, int(cfg.get("sbircia_per_giro", 200)), adesso_dt):
+                a["visto_il"] = adesso
+                esistenti[a["id"]] = a
+                if not primo_avvio:
+                    nuovi.append(a)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        try:
             pvp_arricchisci(list(esistenti.values()), int(cfg.get("pvp_portali_per_giro", 600)), seguite, adesso_dt)
         except Exception:  # noqa: BLE001
             traceback.print_exc()
@@ -1694,6 +1966,7 @@ def main():
     soglia = (oggi_d - dt.timedelta(days=1)).isoformat()
     soglia_chiuse = (oggi_d - dt.timedelta(days=30)).isoformat()
     soglia_senza_data = (oggi_d - dt.timedelta(days=180)).isoformat()
+    soglia_email = (oggi_d - dt.timedelta(days=30)).isoformat()
     n_ritirate = 0
     tenute, chiuse, chiuse_recenti = [], [], []
     # chiuse da tenere in dashboard 30 giorni ("Chiuse di recente"): seguite, oppure Offerta fatta / Vinta
@@ -1706,7 +1979,7 @@ def main():
                 chiuse_recenti.append(a)
             continue
         a.pop("chiusa", None)          # riaperta o rinviata: torna tra le attive
-        if not a["scadenza"] and (a.get("visto_il") or "9999")[:10] < soglia_senza_data and a["id"] not in seguite:
+        if not a["scadenza"] and (a.get("visto_il") or "9999")[:10] < (soglia_email if a.get("email") else soglia_senza_data) and a["id"] not in seguite:
             continue                   # senza data di chiusura: dopo sei mesi si toglie (prima restava per sempre)
         if extra.ritirata(a) and a["id"] not in seguite:
             n_ritirate += 1
@@ -1716,12 +1989,16 @@ def main():
         riclassifica(a)
         if not filtri.tieni(a) and a["id"] not in seguite:
             continue
-        if a["fonte"] in elenco_completo and a["id"] not in elenco_completo[a["fonte"]]:
+        if a["fonte"] in elenco_completo and not a.get("email") and a["id"] not in elenco_completo[a["fonte"]]:
             continue
         if a.get("pvp_id") and f"pvp-{a['pvp_id']}" in pvp_ids:
             extra.registra_alias(alias_reg, a["id"], f"pvp-{a['pvp_id']}", a, oggi_d.isoformat())
             continue
         tenute.append(a)
+
+    if stato.get("affide"):
+        in_dash = {a["id"] for a in tenute}
+        stato["affide"]["_lotti"] = {i: a for i, a in (stato["affide"].get("_lotti") or {}).items() if f"affide-{i}" not in in_dash}
 
     if n_ritirate:
         log(f"  Annunci ritirati dal PVP tolti dalla dashboard: {n_ritirate}")
@@ -1743,16 +2020,28 @@ def main():
         prezzi_met = {}
     for a in tenute:
         a.pop("stima_oro", None)
+        if a.get("oro_fino"):
+            if prezzi_met.get("oro"):
+                a["stima_oro"] = {"valore": round(a["oro_fino"] * prezzi_met["oro"]), "grammi_fini": a["oro_fino"], "metallo": "oro",
+                                  "dettaglio": f"{a['oro_fino']:g} g di oro fino (dichiarati) a € {prezzi_met['oro']:.2f}/g".replace(".", ",")}
+            continue
         if a["categoria"] in ("orologi_gioielli", "collezionismo", "altro") and prezzi_met:
-            st = extra.stima_preziosi(f"{a['titolo']} {a['descrizione']}", prezzi_met)
+            st = extra.stima_preziosi(testo_di(a), prezzi_met)
             if st:
                 a["stima_oro"] = st
     for a in tenute:
         a["parole"] = filtri.parole_trovate(a)
         a["lista"] = filtri.lista.trova(a) or None
         valuta_occasione(a, storico, occ_cfg, oggi_d.isoformat())
-    tardive = [a for a in tenute if a.pop("_stima_nuova", None) and a.get("occasione")]
-    for a in chiuse_recenti:
+    # occasioni scoperte dopo la pubblicazione (è arrivata la stima, è cambiato il prezzo, o il monitor ha imparato
+    # un segnale nuovo): si segnalano poche per giro, le migliori prima, finché non sono state viste tutte
+    viste = stato.get("occ_viste")
+    if viste is None:
+        viste = [a["id"] for a in tenute if a.get("occasione") and not a.get("_stima_nuova")
+                 and not any("prezzo basso per l'anno" in m for m in a["occasione"]["motivi"])]
+    viste, id_nuovi = set(viste), {a["id"] for a in nuovi}
+    tardive = [a for a in tenute if a.get("occasione") and a["id"] not in viste and a["id"] not in id_nuovi]
+    for a in tenute + chiuse_recenti:
         a.pop("_stima_nuova", None)
     tenute.sort(key=lambda a: (extra.limite(a) or "9999"))
 
@@ -1793,7 +2082,7 @@ def main():
     if cfg.get("avvisi_in_pausa"):
         log("Avvisi in pausa (comando /pausa)")
     elif not primo_avvio:
-        inviati = manda_avvisi(cfg, stato, tenute, nuovi, tardive, regole, registro, modalita, adesso_dt)
+        inviati = manda_avvisi(cfg, stato, tenute, nuovi, tardive, regole, registro, modalita, adesso_dt, viste)
     elif os.environ.get("TELEGRAM_BOT_TOKEN"):
         n_lista = sum(1 for a in tenute if a.get("lista"))
         n_occ = sum(1 for a in tenute if a.get("occasione"))
@@ -1839,6 +2128,11 @@ def main():
                 and stato.get("ultimo_riepilogo") != oggi_d.isoformat():
             if telegram_invia(extra.riepilogo(tenute, adesso_dt, euro)):
                 stato["ultimo_riepilogo"] = oggi_d.isoformat()
+        # pegni in chiusura che costano ancora meno dell'oro che contengono
+        try:
+            pegni_in_chiusura(stato, tenute, seguite, prezzi_met.get("oro"), adesso_dt, cfg, registro)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
     # --- esito delle aste seguite già chiuse: aggiudicata (quando e a quanto) oppure deserta (esiti.py).
     # Il PVP non pubblica il prezzo: lo si legge sul portale del gestore, ricontrollando a intervalli
     # via via più lunghi finché l'esito compare (al massimo `esiti_giorni` dalla chiusura).

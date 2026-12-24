@@ -99,6 +99,9 @@ def assegna_km(aste: list, casa: tuple | None, memoria: dict):
         if a.get("lat") and a.get("lon"):
             p = (a["lat"], a["lon"])
         else:
+            if a.get("spedibile"):
+                a["km"] = None             # si riceve per spedizione: la distanza non conta
+                continue
             pr = a.get("provincia") or ""
             pr = SIGLA_NOME.get(pr.upper(), pr) if len(pr) == 2 else pr
             for d, k in ((citta, _norm(a.get("citta"))), (prov, _norm(pr))):
@@ -132,7 +135,7 @@ def togli_doppioni(aste: list) -> tuple:
             pvp_per_giorno.setdefault(a["scadenza"][:10], []).append(a)
     tenute, tolti, coppie = [], 0, []
     for a in aste:
-        if a["fonte"] == "PVP" or not a.get("scadenza") or a["fonte"] == "Demanio":
+        if a["fonte"] in ("PVP", "Demanio", "Affide") or not a.get("scadenza"):
             tenute.append(a)
             continue
         d = dt.date.fromisoformat(a["scadenza"][:10])

@@ -2,19 +2,22 @@ name: Comandi Telegram
 
 on:
   schedule:
-    - cron: "*/15 * * * *"    # rete di sicurezza: di solito il bot viene avviato subito dal Worker (worker/)
-  workflow_dispatch: {}       # avvio immediato dal Cloudflare Worker quando arriva un messaggio o un tocco
-  repository_dispatch:
-    types: [telegram]
+    - cron: "*/15 * * * *"    # rete di sicurezza: di solito il bot viene avviato dal Worker (worker/)
+  workflow_dispatch:
+    inputs:
+      update:
+        description: "Tocco o messaggio ricevuto dal Worker (lasciare vuoto)"
+        required: false
+        type: string
 
 permissions:
   contents: write     # utente.enc / privato.enc via API Contents (con controllo sha, niente git push)
   actions: write      # per rilanciare il monitor dopo una modifica
 
-# Un solo bot alla volta. Se ne arriva un altro mentre questo gira, aspetta in coda:
-# non si perde nulla perché la coda vera è quella di Telegram (getUpdates).
+# Ogni tocco che arriva dal Worker è un giro a sé, in parallelo: in un gruppo unico GitHub terrebbe in attesa solo
+# l'ultimo e scarterebbe gli altri. I salvataggi non si pestano: utente.enc si scrive con controllo dello sha.
 concurrency:
-  group: bot-telegram
+  group: bot-telegram-${{ inputs.update && github.run_id || 'ascolto' }}
   cancel-in-progress: false
 
 jobs:
@@ -24,11 +27,9 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
-      - run: pip install --quiet requests PyYAML cryptography
+      # il Python già presente sulla macchina basta quasi sempre: si risparmiano 5-10 secondi a ogni tocco
+      - name: Librerie
+        run: python3 -c "import requests, yaml, cryptography" 2>/dev/null || pip install --quiet --break-system-packages requests PyYAML cryptography
 
       # dati delle aste (per titoli, /cerca, /stato) presi dallo stato appena salvato dal monitor
       - name: Recupera i dati del monitor
@@ -41,16 +42,17 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           CHIAVE_DATI: ${{ secrets.CHIAVE_DATI }}
           GH_TOKEN: ${{ github.token }}
-          # resta in ascolto 4 minuti dopo il primo giro: i tocchi successivi hanno risposta in 1-2 s
+          # senza Worker resta in ascolto 4 minuti dopo il primo giro
           BOT_FINESTRA: "240"
         run: |
           export DATI_URL="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/data"
           export DATI_LOCALE="$RUNNER_TEMP/aste.enc"
-          python bot.py
+          python3 bot.py
 
       # GitHub spegne i controlli programmati dopo 60 giorni senza attività nel repository:
       # una volta al mese salvo un file minuscolo per tenerlo sveglio (via API: nessun conflitto git).
       - name: Mantieni attivo il repository
+        if: github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

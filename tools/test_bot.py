@@ -90,12 +90,61 @@ class Ut2(Ut):
     def salva(self): fatti.append("salvato")
 class Imp2(Imp):
     def salva(self): return None
+UT_VERO = bot.Utente
 bot.Utente, bot.Impostazioni = Ut2, Imp2
 msg = {"chat": {"id": 111}, "message_id": 5, "text": "Avviso\nMoto"}
 bot.elabora([{"callback_query": {"id": "a", "message": msg, "data": "t:v:pvp-1"}},          # Ut2 non ha imposta_stato: errore
              {"callback_query": {"id": "b", "message": msg, "data": "s:pvp-1"}},
              {"callback_query": {"id": "c", "message": {**msg, "chat": {"id": 999}}, "data": "s:pvp-9"}}], {})
 ok(fatti == [("pvp-1", True), "salvato"], "quello rotto si salta, quello buono si salva, le chat estranee si ignorano")
+
+print("5b. tocchi passati dal Worker")
+import base64, hashlib, json, shutil, subprocess, tempfile  # noqa: E401,E402
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: E402
+def evento(testo, token="123:SEGRETO"):
+    f = tempfile.mktemp()
+    Path(f).write_text(json.dumps({"inputs": {"update": testo}}))
+    os.environ["GITHUB_EVENT_PATH"] = f
+    vecchio, bot.TOKEN = bot.TOKEN, token
+    try:
+        return bot.tocco_dal_worker()
+    finally:
+        bot.TOKEN = vecchio
+def cifra_tocco(o, token="123:SEGRETO"):
+    return base64.b64encode(b"0" * 12 + AESGCM(hashlib.sha256(("tocco:" + token).encode()).digest()).encrypt(b"0" * 12, json.dumps(o).encode(), None)).decode()
+ok(evento(cifra_tocco({"a": 1})) == {"a": 1}, "tocco cifrato letto")
+ok(evento(cifra_tocco({"a": 1}, "altro")) is None and evento("") is None and evento(base64.b64encode(b'{"a":1}').decode()) is None, "tocchi falsi o vuoti: ignorati")
+if shutil.which("node"):
+    f = tempfile.mktemp()
+    subprocess.run(["node", str(Path(__file__).with_name("test_worker.mjs")), f], capture_output=True, timeout=60)
+    ok((evento(Path(f).read_text(), "t") or {}).get("message", {}).get("text") == "/segui", "quello che cifra il Worker, Python lo legge")
+CH.clear(); CH.append(None); fatti.clear()
+bot.elabora([{"callback_query": {"id": "b", "message": msg, "data": "s:pvp-1"}}], {}, 1700000000000)
+ok(fatti == [("pvp-1", True), "salvato"] and len(CH) == 1, "salvato senza ritoccare la tastiera (l'ha già fatto il Worker)")
+arch = {"fav": {"pvp-1": {"v": False, "ts": 2000, "da": "bot"}}}
+class UtVero(UT_VERO):
+    def __init__(self): self.dati, self.mod, self.alias = json.loads(json.dumps(arch)), {}, {}
+x = UtVero(); x.ts = 1000; x._imposta("fav", "pvp-1", {"v": True})
+y = UtVero(); y.ts = 3000; y._imposta("fav", "pvp-1", {"v": True})
+ok(not x.mod and y.mod["fav"]["pvp-1"] == {"v": True, "ts": 3000, "da": "bot"}, "tocchi arrivati in disordine: vince l'ultimo fatto, non l'ultimo arrivato")
+INFO = {}
+def tg_finto(m, **k):
+    CH.append((m, k))
+    return {"ok": True, "result": INFO if m == "getWebhookInfo" else {}}
+vero_tg, bot.tg = bot.tg, tg_finto
+ascolti = []
+vero_ascolta, bot.ascolta = bot.ascolta, lambda: ascolti.append(1)
+bot.monitor_fermo = (lambda f: lambda *a: False)(MF := bot.monitor_fermo)
+os.environ.pop("GITHUB_EVENT_PATH")
+def giro_main(**info):
+    INFO.clear(); INFO.update(info); CH.clear(); ascolti.clear(); bot.main()
+    return [c[0] for c in CH]
+ok(giro_main(url="") == ["getWebhookInfo"] and ascolti, "Worker mai collegato: il bot legge i messaggi come prima")
+ok(giro_main(url="https://w/telegram", pending_update_count=0) == ["getWebhookInfo"] and not ascolti, "Worker collegato: non li legge due volte")
+m = giro_main(url="https://w/telegram", pending_update_count=3, last_error_date=bot.time.time() - 60)
+ok(m == ["getWebhookInfo", "deleteWebhook", "setWebhook"] and ascolti and CH[-1][1]["url"] == "https://w/telegram"
+   and CH[-1][1]["secret_token"] == hashlib.sha256(b"webhook:123:SEGRETO").hexdigest(), "Worker guasto: legge la coda e poi lo ricollega")
+bot.tg, bot.ascolta, bot.monitor_fermo = vero_tg, vero_ascolta, MF
 
 print("6. monitor fermo")
 def runs(minuti, stato="completed"):

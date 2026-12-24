@@ -93,7 +93,7 @@ ok(stato_file()["fav"]["pvp-4661020"]["v"] is True, "tocco ripetuto (pulsante ve
 m2 = {"message_id": 9, "chat": {"id": 1}, "reply_markup": {"inline_keyboard": kb}}
 bot.elabora([cb(kb[1][1]["callback_data"], m2)], f)
 menu = json.loads(ultimo("editMessageReplyMarkup")["reply_markup"])["inline_keyboard"]
-ok([b["text"] for b in menu[1]] == ["Da valutare", "Sopralluogo", "Offerta fatta"] and menu[-1][0]["text"] == "↩ Indietro", "menu: 5 stati + Togli + Indietro")
+ok([b["text"] for b in menu[1]] == ["Da valutare", "Sopralluogo", "Offerta fatta"] and menu[-1][0]["text"].startswith("↩ Indietro"), "menu: 5 stati + Togli + Indietro")
 ok(all(len(b["callback_data"].encode()) <= 64 for r in menu for b in r if "callback_data" in b), "callback_data entro 64 byte")
 m3 = {"message_id": 9, "chat": {"id": 1}, "reply_markup": {"inline_keyboard": menu}}
 offerta = menu[1][2]["callback_data"]

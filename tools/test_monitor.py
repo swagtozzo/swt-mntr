@@ -250,7 +250,7 @@ u = list(M.inddisc_scarica(SessID(range(120, 400)), 100, False, 250))
 ok(len(u) == 19 and M.INDDISC_STATO["max_id"] == 119, "sito giù a metà: si riprende da dove si era arrivati")
 
 print("8. tre giri completi")
-cfg = {"categorie": {"auto_moto": True}, "fonti": {"demanio": False, "industrial_discount": False, "astebusiness": False, "gobid": False},
+cfg = {"categorie": {"auto_moto": True}, "fonti": {"demanio": False, "industrial_discount": False, "astebusiness": False, "gobid": False, "affide": False},
        "avvisi": [{"nome": "Occasione", "solo_occasioni": True}, {"nome": "Auto", "categorie": ["auto_moto"]}],
        "occasioni": {"punti_min": 1, "sconto_stima_min": 40}, "max_avvisi_per_giro": 2, "riepilogo_ora": None, "pvp_portali_per_giro": 600}
 M.traceback.print_exc = lambda: None
@@ -266,12 +266,12 @@ def annuncio(n, quando, prezzo=1000):
     return {"id": n, "tipoLotto": "MOBILI", "categoriaLotto": "AUTOVEICOLI_E_CICLI", "descLotto": f"Autovettura di prova {n} colore blu",
             "dataPubblicazione": g(0)[:10], "dataOraVendita": quando, "prezzoBaseAsta": prezzo, "indirizzo": {"citta": "Pescara", "provincia": "Pescara"},
             "tribunale": "Tribunale di PESCARA", "procedura": str(n), "numeroLotto": "LOTTO UNICO"}
-ELENCO, DAL = [], []
+ELENCO, DAL, ALTRO = [], [], []
 def pvp_scarica(s, tipo, dal, c=None):
     DAL.append(dal)
     if isinstance(ELENCO, Exception):
         raise ELENCO
-    yield from (ELENCO if tipo == "MOBILI" else [])
+    yield from (ELENCO if tipo == "MOBILI" else ALTRO if tipo == "ALTRO" else [])
 M.pvp_scarica = pvp_scarica
 prima = [lotto(501, titolo="Moto seguita", prezzo_base=3000, portali=[], portali_v=3), lotto(502, titolo="Autovettura ritirata"),
          lotto(503, titolo="Autovettura senza stima ancora", prezzo_base=1000), lotto(504, titolo="Autovettura senza data", scadenza=None, visto_il=g(-200))]

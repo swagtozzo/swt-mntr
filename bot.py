@@ -2,8 +2,8 @@
 """
 Monitor Aste — comandi Telegram.
 
-Gira su GitHub Actions: dallo schedule (rete di sicurezza) e, appena arriva un messaggio o si
-preme un pulsante, avviato subito dal Cloudflare Worker in worker/ (workflow_dispatch).
+Gira su GitHub Actions: avviato dal Cloudflare Worker (worker/) a ogni tocco o messaggio, che gli arriva
+come input; e dallo schedule come rete di sicurezza.
 Legge i messaggi arrivati al bot dalle chat autorizzate (TELEGRAM_CHAT_ID), esegue i comandi,
 salva le modifiche e risponde. Poi resta "in ascolto" per BOT_FINESTRA secondi (long polling):
 i tocchi successivi ricevono risposta in 1-2 secondi.
@@ -161,9 +161,15 @@ class Utente:
     def cambiato(self) -> bool:
         return bool(self.mod)
 
+    ts = None        # istante del tocco (dal Worker): ogni tocco è un giro a sé e possono arrivare in disordine
+
     def _imposta(self, sez: str, id_: str, valori: dict):
         id_ = self.r(id_)
         x = U.voce(self.vista, sez, id_, valori, "bot")
+        if self.ts:
+            if U.ts_di((self.vista.get(sez) or {}).get(id_)) >= self.ts:
+                return                     # c'è già una scelta più recente di questo tocco: vince quella
+            x["ts"] = self.ts
         self.dati.setdefault(sez, {})[id_] = x
         self.mod.setdefault(sez, {})[id_] = x
 
@@ -356,7 +362,7 @@ def tastiera(msg: dict, id_: str, segue: bool, stato, menu: bool = False) -> str
             return {"text": ("✓ " if st == stato else "") + nome, "callback_data": dato_cb(f"t:{cod}:", f"T:{cod}:", id_)}
         righe += [[b("v"), b("s"), b("o")], [b("w"), b("x"),
                    {"text": "Togli stato", "callback_data": dato_cb("t:0:", "T:0:", id_)}],
-                  [{"text": "↩ Indietro", "callback_data": dato_cb("b:", "B:", id_)}]]
+                  [{"text": "↩ Indietro" + (" ★" if segue else ""), "callback_data": dato_cb("b:", "B:", id_)}]]
     else:
         segui = ({"text": "★ Seguita", "callback_data": dato_cb("u:", "k:", id_)} if segue
                  else {"text": "☆ Segui", "callback_data": dato_cb("s:", "h:", id_)})
@@ -907,7 +913,8 @@ def esegui(cmd, arg, imp: Impostazioni, flag: dict, ut: "Utente" = None, msg: di
         return f"Ora un lotto è un'Occasione con almeno <b>{occ['punti_min']}</b> segnali."
 
     if cmd in ("fonti", "fonte"):
-        fonti = imp.get("fonti") or {}
+        # le fonti nuove di config.yaml si vedono anche se avevi già salvato un elenco tuo
+        fonti = {**((getattr(imp, "base", None) or {}).get("fonti") or {}), **(imp.get("fonti") or {})}
         if cmd == "fonti" or not arg:
             return "<b>Fonti</b>\n" + "\n".join(("🟢 " if v else "⚪ ") + e(k) for k, v in fonti.items()) + \
                    "\n\nAccendi o spegni con /fonte nome on oppure off"
@@ -1060,11 +1067,12 @@ def tocco(cb: dict, ut: "Utente"):
     return cb, chat, msg, id_, testo
 
 
-def elabora(upd: list, flag: dict):
+def elabora(upd: list, flag: dict, ts: int | None = None):
     """Esegue un blocco di aggiornamenti Telegram e salva. Torna solo se il salvataggio è riuscito."""
     global CHAT
     imp = Impostazioni()
     ut = Utente()
+    ut.ts = ts
     pulsanti = []       # (callback, chat, msg, id_, testo): la risposta definitiva parte dopo il salvataggio
     for u in upd:
         if u.get("callback_query"):
@@ -1115,6 +1123,8 @@ def elabora(upd: list, flag: dict):
                  "la tua ultima modifica non è stata salvata. Ripeti il comando.")
     ut.salva()          # se fallisce solleva: i messaggi NON vengono segnati come letti e verranno rielaborati
 
+    if ts:
+        return          # il Worker ha già risposto e aggiornato la tastiera: rifarlo adesso chiuderebbe un menu aperto nel frattempo
     for cb, chat, msg, id_, testo in pulsanti:
         tg("answerCallbackQuery", callback_query_id=cb["id"], text=testo)
         if msg.get("message_id"):
@@ -1139,10 +1149,69 @@ def leggi_aggiornamenti(offset=None, attesa=0) -> list:
     return r.get("result") or []
 
 
+def tocco_dal_worker() -> dict | None:
+    """Il tocco o il messaggio che il Worker passa avviando questo workflow (input "update", cifrato con una chiave ricavata dal token).
+    Si legge dal file dell'evento e non da una variabile, così non compare nei log pubblici."""
+    f = os.environ.get("GITHUB_EVENT_PATH", "")
+    try:
+        grezzo = ((json.loads(Path(f).read_text(encoding="utf-8")) or {}).get("inputs") or {}).get("update") if f else None
+        if not grezzo:
+            return None
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        d = base64.b64decode(grezzo)
+        u = json.loads(AESGCM(hashlib.sha256(("tocco:" + TOKEN).encode()).digest()).decrypt(d[:12], d[12:], None))
+        return u if isinstance(u, dict) else None
+    except Exception:  # noqa: BLE001 - mai il contenuto nei log: sono pubblici
+        print("Tocco dal Worker illeggibile (il Worker usa il token attuale del bot?)")
+        return None
+
+
+def webhook_attivo() -> str:
+    """"" = i messaggi li legge questo giro. "ok" = arrivano al Worker e il Worker funziona.
+    Altrimenti l'indirizzo del Worker guasto: va staccato, si legge la coda da qui e poi si ricollega."""
+    w = tg("getWebhookInfo").get("result") or {}
+    if not w.get("url"):
+        return ""
+    guasto = w.get("pending_update_count") and time.time() - (w.get("last_error_date") or 0) < 1800
+    return w["url"] if guasto else "ok"
+
+
+def ricollega(url: str):
+    """Rimette il webhook com'era, con lo stesso segreto calcolato dal Worker."""
+    tg("setWebhook", url=url, secret_token=hashlib.sha256(("webhook:" + TOKEN).encode()).hexdigest(),
+       allowed_updates=json.dumps(["message", "callback_query"]), max_connections=10)
+
+
 def main():
     if not TOKEN or not CHATS:
         print("TELEGRAM_BOT_TOKEN o TELEGRAM_CHAT_ID mancanti")
         sys.exit(0)
+    u = tocco_dal_worker()
+    if u:
+        flag = {"aggiorna": False}
+        ts = u.pop("_ts", None)
+        elabora([u], flag, int(ts) if isinstance(ts, (int, float)) and ts > 0 else None)
+        if flag["aggiorna"]:
+            rilancia_monitor()
+        return
+    web = webhook_attivo()
+    if web == "ok":
+        if monitor_fermo():
+            rilancia_monitor()
+        print("I messaggi arrivano al Worker: niente da leggere")
+        return
+    if web:
+        print("Il Worker non riceve i messaggi: li leggo da qui")
+        tg("deleteWebhook", drop_pending_updates="false")
+        try:
+            ascolta()
+        finally:
+            ricollega(web)
+        return
+    ascolta()
+
+
+def ascolta():
     flag = {"aggiorna": monitor_fermo()}     # seconda sicurezza, oltre al campanello su Cloudflare
     if flag["aggiorna"]:
         rilancia_monitor()

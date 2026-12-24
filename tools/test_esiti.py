@@ -309,7 +309,7 @@ extra.prezzi_metalli = lambda cfg, stato: {}
 esiti.scarica = lambda u, timeout=20: esiti.testo_html(FALLCO_AGG.replace("5.000,00", "4.400,00"))
 cfg_orig = lambda: monitor.yaml.safe_load(monitor.CONFIG_FILE.read_text(encoding="utf-8"))  # noqa: E731  (niente impostazioni private)
 monitor.carica_impostazioni = lambda: {**cfg_orig(), "fonti": {"pvp": True, "demanio": False, "industrial_discount": False,
-                                                                "astebusiness": False, "gobid": False}, "riepilogo_ora": None}
+                                                                "astebusiness": False, "gobid": False, "affide": False}, "riepilogo_ora": None}
 monitor.log = lambda *a: None
 try:
     monitor.main()
