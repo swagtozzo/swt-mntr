@@ -27,6 +27,12 @@ ctx.CHIUSE.push({id:'pvp-9',categoria:'x',fonte:'PVP',_t:'barca',prezzo_base:1,s
 ctx.st.quick=['preferiti']; ok(F.filtered().map(a=>a.id).join()==='pvp-5', 'filtro ★ seguite usa la regola unica');
 ctx.st.quick=['chiuse']; ok(F.filtered().map(a=>a.id).join()==='pvp-9', 'Chiuse di recente: solo le chiuse, anche con stato Vinta');
 ctx.st.quick=[]; ok(F.filtered().length===2, 'lista normale: le chiuse non ci sono');
+{ // filtri rimasti salvati (24/12/2026: "AsteBusiness" + "chiude dom 6 dic" lasciavano la pagina vuota)
+  const c = vm.createContext({st:{srcs:['AsteBusiness','Sparita'], day:'2020-12-06'}, tutte:() => [{fonte:'AsteBusiness'},{fonte:'PVP'}], Set, Date, String});
+  vm.runInContext([linea('const dayKey'), fn('pulisciFiltri'), 'pulisciFiltri()'].join('\n'), c);
+  ok(c.st.day === '' && c.st.srcs.join() === 'AsteBusiness', 'giorno passato e portale sparito: tolti dai filtri');
+  ok(/st\.day = ''; st\.srcs = \[\];/.test(js), 'giorno e portale non restano salvati da una visita all\'altra');
+}
 ok(F.trova('pvp-9').chiusa, 'trova() cerca anche tra le chiuse (scheda apribile)');
 // termine per le offerte, ritirate, conto alla rovescia (3.0)
 const c2 = vm.createContext({Date, Object, Math, String, Infinity});

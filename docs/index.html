@@ -135,6 +135,7 @@ aside{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;paddi
 .filtersbtn{display:none}
 .chipsActive{display:flex;gap:6px;flex-wrap:wrap;margin:-4px 0 12px}
 .chipsActive button{border:0;background:var(--cobalt-soft);color:var(--cobalt);border-radius:999px;padding:4px 10px;font-size:13px}
+.alert.calmo{background:var(--amber-soft)!important;color:var(--ink)!important}
 .alert{background:var(--red-soft);color:var(--red);padding:10px 14px;border-radius:var(--r);font-size:13.5px;margin-bottom:12px}
 
 /* ---------- cartellini (elenco) ---------- */
@@ -340,7 +341,7 @@ textarea{width:100%;min-height:92px;border-radius:var(--r);border:1px solid var(
   .sync{order:4;white-space:nowrap;margin-left:auto}
   #railhint{display:none}
   .resbar{flex-wrap:wrap}
-  .quick{order:5;width:100%;display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;margin:0 -16px;padding:2px 16px}
+  .quick{order:5;width:calc(100% + 32px);flex:none;display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;margin:0 -16px;padding:2px 16px}
   .quick::-webkit-scrollbar{display:none}
   .quick .pill{flex:none}
   .resbar .sp{display:none}
@@ -450,7 +451,7 @@ textarea{width:100%;min-height:92px;border-radius:var(--r);border:1px solid var(
       <span class="sp"></span>
       <span class="count" id="count"></span>
       <select class="sortsel" id="ordine" aria-label="Ordina">
-        <option value="scadenza">Chiudono prima</option>
+        <option value="scadenza">Scadenza</option>
         <option value="affari">Affari migliori</option>
         <option value="occasioni">Occasioni prima</option>
         <option value="vicine">Più vicine a casa</option>
@@ -482,6 +483,16 @@ const store = {
 };
 const DEF = {q:'', pmin:'', pmax:'', noprice:true, regione:'', km:'', cats:[], srcs:[], quick:[], stati:[], lista:[], day:'', ordine:'scadenza', vista:'list'};
 const st = Object.assign({}, DEF, store.get('aste.filtri', {}));
+// giorno e portale valgono finché la pagina è aperta: restando salvati, riaprendola dopo giorni non si vedeva più niente
+st.day = ''; st.srcs = [];
+/* filtri salvati su qualcosa che non esiste più (una fonte spenta o senza lotti): si tolgono */
+function pulisciFiltri(){
+  const fonti = new Set(tutte().map(a => a.fonte));
+  st.srcs = st.srcs.filter(f => fonti.has(f));
+  if (st.day && st.day < dayKey(new Date())) st.day = '';
+}
+const FILTRI = ['q','pmin','pmax','regione','km','cats','srcs','quick','stati','lista','day'];
+const conFiltri = () => FILTRI.some(k => Array.isArray(st[k]) ? st[k].length : st[k]);
 let favs = store.get('preferiti', {}), notes = store.get('note', {}), stati = store.get('stati', {});
 let TS = store.get('ut_ts', {});          // quando è stata cambiata ogni stella/nota/stato (per unire i dispositivi)
 let PW = '';                               // password dei dati cifrati (se presente)
@@ -786,10 +797,17 @@ function prepara(){
   CHIUSE = (DATA.aste || []).filter(a => a.chiusa);
   ASTE = (DATA.aste || []).filter(a => { if (a.chiusa) return false; const d = parseD(limite(a)); return !d || d.getTime() > ieri || seguitaD(a.id); });
   tutte().forEach(a => { if (!a.prezzo_base) a.prezzo_base = null; if (!a.offerta_minima) a.offerta_minima = null; if (!a.rialzo_minimo) a.rialzo_minimo = null; a._t = (a.titolo + ' ' + (a.descrizione||'') + ' ' + (a.beni||'') + ' ' + place(a) + ' ' + (a.tribunale||'') + ' ' + (a.categoria_portale||'')).toLowerCase(); a._s = a.affare ? a.affare.score : -999; a._l = limite(a); a._d = a._l ? dayKey(parseD(a._l)) : ''; });
-  renderHealth(); buildSide(); syncControls(); render();
+  pulisciFiltri(); renderHealth(); buildSide(); syncControls(); render();
   if (TOKEN) scaricaUtente(); else syncStato('', 'Solo questo dispositivo');
 }
 
+/* una fonte letta da poco che salta un giro non è un guasto: lo si dice con calma, con l'ora dell'ultima lettura */
+function avvisoFonte(k, v){
+  const ok = ((DATA.stato || {}).ultimo_ok || {})[k], ore = ok ? (Date.now() - new Date(ok)) / 36e5 : 1e9;
+  if (/non risponde/.test(v.errore || '') && ore < 12)
+    return `<div class="alert calmo"><b>${esc(k)}</b>: letto l'ultima volta ${new Date(ok).toDateString() === new Date().toDateString() ? 'alle' : 'ieri alle'} ${ok.slice(11, 16)}. All'ultimo controllo non ha risposto: si riprova da solo e le aste qui sotto restano valide.</div>`;
+  return `<div class="alert"><b>${esc(k)}</b>: ${esc(v.errore)}</div>`;
+}
 function renderHealth(){
   const upd = new Date(DATA.aggiornato);
   const fonti = Object.entries(DATA.fonti || {});
@@ -799,7 +817,7 @@ function renderHealth(){
     `<span class="src-dot${v.ok ? '' : ' ko'}" title="${esc(v.ok ? (v.letti + ' lotti letti') : v.errore)}"><i></i>${esc(k)}</span>`).join('');
   const vecchi = ago > 240 ? `<div class="alert"><b>Dati di ${ago < 2880 ? Math.round(ago/60) + ' ore' : Math.round(ago/1440) + ' giorni'} fa.</b> Il monitor dovrebbe girare ogni ora: scrivi /aggiorna al bot e controlla il campanello su Cloudflare.</div>` : '';
   $('#alerts').innerHTML = vecchi + fonti.filter(([,v]) => !v.ok).map(([k,v]) =>
-    `<div class="alert"><b>${esc(k)}</b>: ${esc(v.errore)}</div>`).join('');
+    avvisoFonte(k, v)).join('');
 }
 
 function buildSide(){
@@ -976,8 +994,10 @@ function topCard(a){
 }
 function renderTop(){
   const box = $('#top'), now = Date.now();
+  // con zero risultati si mostrano comunque gli affari: la pagina non resta mai vuota
+  const vuota = conFiltri() && !st.quick.includes('chiuse') && !filtered().length;
   const pulita = !st.q && !st.day && !st.quick.length && !st.stati.length && !st.lista.length && !st.srcs.length && !st.pmin && !st.pmax && st.ordine !== 'affari';
-  const t = pulita ? filtered(true).filter(a => eAffare(a, now)).sort((a, b) => b._s - a._s) : [];
+  const t = pulita || vuota ? (vuota ? ASTE : filtered(true)).filter(a => eAffare(a, now)).sort((a, b) => b._s - a._s) : [];
   box.hidden = !t.length;
   box.innerHTML = t.length ? `<div class="toph"><h2>Gli affari migliori adesso</h2><button class="btn" id="tuttiAffari">Vedi tutti i ${t.length}</button></div><div class="tops">${t.slice(0, 10).map(topCard).join('')}</div>` : '';
 }
@@ -1036,7 +1056,7 @@ function render(){
       ? '<div class="empty"><b>Nessuna asta chiusa di recente</b>Qui restano per 30 giorni le aste chiuse che seguivi o con stato Offerta fatta / Vinta.</div>'
       : st.quick.includes('preferiti')
       ? '<div class="empty"><b>Non segui ancora nessuna asta</b>Tocca la stella su un\'asta per ritrovarla qui.</div>'
-      : '<div class="empty"><b>Nessuna asta con questi filtri</b>Togli qualche filtro qui sopra o allarga il prezzo.</div>';
+      : '<div class="empty"><b>Nessuna asta con questi filtri</b>I filtri che avevi scelto sono ancora attivi.<br><button class="btn" data-azzera style="margin-top:14px">Togli tutti i filtri</button></div>';
   } else {
     $('#results').innerHTML = st.vista === 'grid'
       ? `<div class="grid">${slice.map(card).join('')}</div>`
@@ -1304,9 +1324,10 @@ $('#active').addEventListener('click', e => {
   else st[k] = '';
   syncControls(); save();
 });
-$('#reset').addEventListener('click', () => { const v = st.vista, o = st.ordine; Object.assign(st, JSON.parse(JSON.stringify(DEF)), {vista:v, ordine:o}); syncControls(); save(); });
+$('#reset').addEventListener('click', () => { const v = st.vista, o = st.ordine; Object.assign(st, JSON.parse(JSON.stringify(DEF)), {vista:v, ordine:o === 'affari' ? 'scadenza' : o}); syncControls(); save(); });
 $('#more').addEventListener('click', () => { shown += 50; render(); });
 $('#results').addEventListener('click', e => {
+  if (e.target.closest('[data-azzera]')) return $('#reset').click();
   const f = e.target.closest('[data-fav]');
   if (f) { e.stopPropagation(); const on = toggleFav(f.dataset.fav); f.setAttribute('aria-pressed', on); f.closest('[data-id]').classList.toggle('fav', on); toast(on ? 'Asta aggiunta a quelle che segui' : 'Non segui più quest\'asta'); $('#cFav').textContent = ASTE.filter(a => seguitaD(a.id)).length; return; }
   const t = e.target.closest('[data-id]'); if (t) openPanel(t.dataset.id);
